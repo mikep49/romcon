@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Linux app. build.sh publishes it self-contained and packs it into bin/RomCon-x86_64.AppImage. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <AssemblyName>RomCon</AssemblyName>
+    <RootNamespace>RomCon</RootNamespace>
+    <!-- Keep in step with the Windows app's AssemblyVersion and the Android app's versionName. -->
+    <Version>1.5.0</Version>
+    <Product>RomCon</Product>
+    <Description>Control this PC from your Android phone</Description>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SelfContained>true</SelfContained>
+    <!-- No ICU: the AppImage then runs on distributions that don't install libicu. RomCon shows no localised text. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <!-- Server GC would reserve a heap per core for an app that mostly waits. -->
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <AvaloniaVersion>11.3.23</AvaloniaVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Only the Linux backend: Avalonia.Desktop would also bring the Windows and macOS ones. -->
+    <PackageReference Include="Avalonia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.X11" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Skia" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <!-- The same version Avalonia's tray icon uses, so there is one copy. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The wire format is shared with the Windows app, so the two can't drift apart. -->
+    <Compile Include="../windows/src/Protocol.cs" Link="src/Protocol.cs" />
+    <AvaloniaResource Include="assets/fonts/*.ttf" />
+    <EmbeddedResource Include="assets/romcon.png" LogicalName="RomCon.icon.png" />
+    <EmbeddedResource Include="assets/romcon.svg" LogicalName="RomCon.icon.svg" />
+  </ItemGroup>
+
+</Project>

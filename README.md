@@ -1,10 +1,11 @@
 # RomCon
 
-Use your Android phone as a wireless trackpad and keyboard for a Windows PC. It works over your Wi-Fi, or from anywhere over Tailscale.
+Use your Android phone as a wireless trackpad and keyboard for a Windows or Linux PC. It works over your Wi-Fi, or from anywhere over Tailscale.
 
-RomCon is two small apps:
+RomCon is an app for the PC and one for the phone:
 
 - **The Windows app** sits in the tray and turns what the phone sends into mouse and keyboard input. It's a single exe of about 220 KB with no installer. It runs on Windows 10 and 11 as they come.
+- **The Linux app** is its twin, with the same window and settings, and the same features wherever Linux has them. It's a single AppImage for x86-64 desktops, X11 or Wayland, with nothing to install.
 - **The Android app** is the remote: a trackpad, your phone keyboard, and buttons for shortcuts and media keys. It needs Android 8.0 or newer.
 
 <p align="center">
@@ -38,7 +39,9 @@ The [guide](docs/guide.md#features) lists every gesture, key and setting.
 
 ### 1. Get the two apps
 
-**On the PC**, download [RomCon.exe](https://github.com/mikep49/romcon/releases/latest/download/RomCon.exe) and put it anywhere you like. There's nothing to install.
+**On a Windows PC**, download [RomCon.exe](https://github.com/mikep49/romcon/releases/latest/download/RomCon.exe) and put it anywhere you like. There's nothing to install.
+
+**On a Linux PC**, download [RomCon-x86_64.AppImage](https://github.com/mikep49/romcon/releases/latest/download/RomCon-x86_64.AppImage), put it somewhere it can stay (such as `~/Applications`), and make it executable: run `chmod +x RomCon-x86_64.AppImage`, or tick *Allow executing file as program* in its properties. The guide has [more about Linux](docs/guide.md#linux).
 
 **On the phone**, add RomCon to [Obtainium](https://obtainium.imranr.dev/), which also keeps it up to date:
 
@@ -50,13 +53,13 @@ Every version is on the [releases page](https://github.com/mikep49/romcon/releas
 
 ### 2. Pair your phone
 
-1. **Run `RomCon.exe` on the PC.** The first time, it opens its window and starts pairing. When Windows Firewall asks, allow RomCon on **private** networks.
+1. **Run RomCon on the PC.** The first time, it opens its window and starts pairing. When Windows Firewall asks, allow RomCon on **private** networks. On Linux, if a firewall is on, [open RomCon's ports](docs/guide.md#firewall).
 2. **Open the app on the phone.** On the same Wi-Fi, the PC appears under *On this Wi-Fi*. Otherwise tap **Add by address** and enter one of the addresses shown in the PC window.
 3. **Pair.** Check that the *PC code* matches on both screens, then type the 6-digit PIN shown on the PC.
 
 You pair once per phone. After that, tap the PC in the app to connect.
 
-Closing the PC window leaves RomCon running in the tray. Turn on **Start with Windows** on its Settings tab to have it ready after every sign-in.
+Closing the PC window leaves RomCon running in the tray. Turn on **Start with Windows** on its Settings tab to have it ready after every sign-in. On Linux, the switch is **Start when I log in**.
 
 ## Good to know
 
@@ -66,9 +69,14 @@ Windows itself blocks a few things:
 - **Administrator windows**, such as Task Manager and installers. To control these, turn on **Always run as administrator** on RomCon's Settings tab, or choose **Restart as administrator** in its tray menu for just this once.
 - **Some games** read the hardware directly and ignore RomCon's input.
 
+On Linux:
+
+- **Wayland** only takes input from devices, so RomCon adds a virtual mouse and keyboard. The first time, click **Set up input** in its window and enter your password. X11 needs no setup.
+- **GNOME** shows no tray icons unless you add the *AppIndicator and KStatusNotifierItem Support* extension (Ubuntu has it already). Without a tray, RomCon keeps running after you close its window. Open it again from the app menu.
+
 ## More
 
-- [Guide](docs/guide.md): all features, updates, Tailscale, security, and notes for developers.
+- [Guide](docs/guide.md): all features, updates, Tailscale, security, Linux, and notes for developers.
 - [Protocol](docs/protocol.md): how the two apps talk to each other.
 
 ## License

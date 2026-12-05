@@ -8,6 +8,7 @@ Everything the [README](../README.md) leaves out.
 - [Tailscale](#tailscale)
 - [Security](#security)
 - [Limitations](#limitations)
+- [Linux](#linux)
 - [Development](#development)
 
 ## Features
@@ -96,9 +97,10 @@ If the phone can't reach the PC over Tailscale, check that Windows Firewall allo
 ## Security
 
 - **Pairing is required.** A phone can only control the PC after you pair it with a PIN that's shown on the PC screen. The PIN works once and expires after 3 minutes. Pairing closes after 5 wrong attempts. Pairing is only open while you have it turned on.
-- **Encrypted.** All TCP traffic is TLS 1.2, and pointer movement sent over UDP is AES-256-GCM with a key the PC issues over that TLS connection. The PC makes its own certificate on first run (stored DPAPI-encrypted in `%APPDATA%\RomCon`). The phone pins that certificate when pairing and refuses any other, so a device impersonating the PC never sees your keystrokes. The matching *PC code* on both screens guards the first pairing.
+- **Encrypted.** All TCP traffic is TLS 1.2, and pointer movement sent over UDP is AES-256-GCM with a key the PC issues over that TLS connection. The PC makes its own certificate on first run (stored DPAPI-encrypted in `%APPDATA%\RomCon`, or on Linux in `~/.config/romcon`, readable only by you). The phone pins that certificate when pairing and refuses any other, so a device impersonating the PC never sees your keystrokes. The matching *PC code* on both screens guards the first pairing.
 - **Administrator rights.** With *Always run as administrator* and *Start with Windows* both on, RomCon gets full rights at every sign-in without a prompt. Keep `RomCon.exe` in a folder only administrators can change, such as one under `C:\Program Files`, so another program can't swap it out first.
 - **UAC prompts and the lock screen.** With *Control UAC prompts and the lock screen* on, any paired phone can say Yes to administrator prompts and type your PIN or password on the lock screen. The service's helper only takes input from a program running as administrator in the same Windows session, and RomCon only sends input to a helper running as SYSTEM, so another program can't pose as it and read what you type. Turn the switch off to remove the service.
+- **Virtual mouse and keyboard on Linux.** The udev rule that *Set up input* adds lets the person logged in at the screen make input devices. Any program running as that person can then do the same, much as any program can already send input on X11. Other users, and logins over SSH, don't get it. Turn off **Virtual mouse and keyboard** to take it away.
 - **Revocable.** Each phone gets its own random token. The PC stores only a hash of it, and removing the phone on the PC revokes it at once. Tokens are kept in the app's private storage and excluded from Android backups.
 - **Updates.** Both apps only ever ask GitHub about this repository's latest release, over HTTPS. A download whose SHA-256 doesn't match the one GitHub lists for that file is thrown away. Android also refuses an update that isn't signed with the same key as the installed app.
 
@@ -113,16 +115,73 @@ These are Windows rules, not bugs.
 - **Admin windows** (Task Manager, installers, admin terminals): Windows ignores input from a normal app aimed at an elevated window. To control those, turn on **Always run as administrator** on the Settings tab, or use **Restart as administrator** in the tray menu or window for just this once. With it always on, Windows asks for permission when you open RomCon. When RomCon starts with Windows, a scheduled task named *RomCon* starts it as administrator without asking.
 - Some games read raw hardware input and may ignore injected mouse or keyboard events.
 
+## Linux
+
+The Linux app works like the Windows app. It has the same window with Home and Settings tabs, the same themes, and the same pairing, phone list, addresses, updates and activity log. It's one file, `RomCon-x86_64.AppImage`, for x86-64 PCs. It runs on X11 desktops, and on Wayland ones that have Xwayland, which GNOME, KDE Plasma and the other big desktops do. It brings everything it needs, so nothing else has to be installed.
+
+### Running it
+
+- Download it, keep it somewhere it can stay (such as `~/Applications`), and make it executable: `chmod +x RomCon-x86_64.AppImage`, or tick *Allow executing file as program* in its properties. Then open it.
+- RomCon adds itself to the app menu with its icon. If you move or rename the AppImage, open it once from its new place, and the menu entry and *Start when I log in* follow it. To leave the menu alone, turn off **Show RomCon in the app menu** on the Settings tab.
+- If it won't start and says FUSE is missing, install your distribution's `fuse3` package, or start it with `--appimage-extract-and-run`.
+- Closing the window leaves RomCon running in the tray, where the desktop has one. Plain GNOME has no tray. Add the *AppIndicator and KStatusNotifierItem Support* extension (Ubuntu ships it turned on), and RomCon's icon shows in the top bar. Without a tray, open RomCon again from the app menu to bring its window back. The window then has an **Exit RomCon** button.
+- **Start when I log in** adds `romcon.desktop` to `~/.config/autostart`. RomCon then starts in the background.
+- Settings and paired phones are in `~/.config/romcon`, in the same format as on Windows. The PC's certificate is kept there in a file only you can read, like an SSH key.
+
+### Input on Wayland
+
+Wayland desktops don't take input from other apps, only from devices. So on Wayland, RomCon controls the PC through a virtual mouse and keyboard of its own, the way game controller drivers do. Making those needs access to `/dev/uinput`, which only root has to begin with.
+
+The first time, RomCon's status says *Needs setup*. Click **Set up input** and enter your password when the desktop asks. RomCon adds a udev rule, `/etc/udev/rules.d/60-romcon-uinput.rules`, which gives `/dev/uinput` to whoever is logged in at the screen and nobody else. Steam's controller rules work the same way. It also has the `uinput` module load at startup, through `/etc/modules-load.d/romcon-uinput.conf`. Turning off **Virtual mouse and keyboard** on the Settings tab removes both. Without `pkexec`, RomCon shows the commands to run in a terminal instead.
+
+On X11, RomCon types and moves the pointer through XTest and needs no setup. The switch is there if you'd rather use the virtual devices on X11 too.
+
+The [Security](#security) section says what the rule allows.
+
+### What's different from Windows
+
+- **Shortcuts.** The phone's keys and shortcuts are Windows ones. With **Translate Windows shortcuts** on, RomCon does them this desktop's way:
+  - Win+L locks the screen.
+  - Win+Tab opens the overview.
+  - Win+Shift+S takes a screenshot of an area.
+  - Ctrl+Shift+Esc opens the system monitor.
+  - Win+R opens the run dialog (KRunner on KDE).
+
+  Shortcuts that are the same on Linux, like Ctrl+C or Alt+F4, go through as they are.
+- **Lock PC** asks the desktop to lock the screen through systemd-logind, or through its screen saver if that doesn't work.
+- **Media controls** show what any player that supports MPRIS is playing, which covers browsers, Spotify, VLC and most others. That's the same list GNOME's and KDE's own media controls show. Volume is the default output's, read and set through PipeWire (`wpctl`) or PulseAudio (`pactl`).
+- **Desktop buttons** on the phone show the desktop's workspaces.
+- **Notifications** use the desktop's own, when a phone connects or an update is ready.
+- **Updates** download the new AppImage and put it in place of the old one, then restart RomCon. RomCon needs to be able to write to the folder the AppImage is in. If it can't, it offers to open the download page instead.
+- **No UAC switch.** Linux has nothing like Windows' secure desktop, so the Settings tab has no *Control UAC prompts and the lock screen* or *Always run as administrator*, and the phone gets no UAC prompts.
+
+### Firewall
+
+Many desktop distributions leave the firewall off. Fedora and openSUSE turn on firewalld, and some people turn on ufw. If yours is on, open RomCon's ports:
+
+```sh
+# ufw
+sudo ufw allow 50505/tcp
+sudo ufw allow 50505:50506/udp
+
+# firewalld
+sudo firewall-cmd --permanent --add-port=50505/tcp --add-port=50505-50506/udp
+sudo firewall-cmd --reload
+```
+
+UDP 50506 is only for finding the PC on the same Wi-Fi. Without it, add the PC by address. If RomCon moved to another port (the window shows which), open that one in place of 50505.
+
 ## Development
 
 ### Building
 
 - **Windows app**: run `windows\build.ps1`. It compiles `windows\bin\RomCon.exe` against the .NET Framework 4.8 that comes with Windows, so it needs only a C# compiler: Visual Studio or its Build Tools with the C# workload, or the .NET SDK.
+- **Linux app**: on an x86-64 Linux (WSL works), run `linux/build.sh`. It builds `linux/bin/RomCon-x86_64.AppImage` with the .NET 10 SDK (set `DOTNET` to its `dotnet` if that isn't on the `PATH`). The first time, it downloads `appimagetool` and the AppImage runtime into `linux/build`. The app is C# with Avalonia for the window, and it shares `windows/src/Protocol.cs` with the Windows app. `dotnet build linux` also compiles it on Windows, to check for errors.
 - **Android app**: `cd android`, then `.\gradlew.bat assembleDebug`. It needs JDK 21 or newer (Android Studio's bundled one works) and the Android SDK. `assembleRelease` signs with the key described in `~/.romcon/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; `ROMCON_KEYSTORE_PROPERTIES` points elsewhere), or with the debug key if there's no such file.
 
 ### Releases
 
-Tag a release `v<version>`, matching `versionName` in `android/app/build.gradle.kts` (raise `versionCode` too) and the assembly version in `windows/src/Program.cs`. Attach the two apps named exactly `RomCon.exe` and `RomCon.apk`: the README's download links, Obtainium and the apps' own updaters all look for those names on the latest release. Every APK must be signed with the same key, or Android won't install it over the previous one.
+Tag a release `v<version>`, matching `versionName` in `android/app/build.gradle.kts` (raise `versionCode` too), the assembly version in `windows/src/Program.cs` and `<Version>` in `linux/RomCon.csproj`. Attach the three apps named exactly `RomCon.exe`, `RomCon-x86_64.AppImage` and `RomCon.apk`: the README's download links, Obtainium and the apps' own updaters all look for those names on the latest release. Every APK must be signed with the same key, or Android won't install it over the previous one.
 
 ### Ports
 
@@ -132,20 +191,22 @@ Tag a release `v<version>`, matching `versionName` in `android/app/build.gradle.
 | UDP 50505 | Pointer movement, when the phone is set to UDP |
 | UDP 50506 | Discovery |
 
-If Windows has reserved 50505 (it lends ports above 49152 to Hyper-V, WSL and Docker), RomCon moves to 45505, 46505 or 47505 and saves that as `port=` in `settings.ini`. Paired phones find it there by themselves.
+If Windows has reserved 50505 (it lends ports above 49152 to Hyper-V, WSL and Docker), RomCon moves to 45505, 46505 or 47505 and saves that as `port=` in `settings.ini`. Paired phones find it there by themselves. The Linux app does the same if another program has the port.
 
 The wire format is in [protocol.md](protocol.md).
 
 ### Command-line flags
 
-`RomCon.exe` accepts:
+`RomCon.exe` and the Linux AppImage accept:
 
 | Flag | Effect |
 | --- | --- |
 | `--dry-run` | Log input and media commands instead of carrying them out. Also logs the pairing PIN. What's playing is still read, so the phone's media controls can be tried. |
-| `--data-dir <dir>` | Use another settings folder instead of `%APPDATA%\RomCon`. |
+| `--data-dir <dir>` | Use another settings folder instead of `%APPDATA%\RomCon` (on Linux, `~/.config/romcon`). |
 | `--port <n>` | Listen on another port, TCP and UDP (the permanent setting is `port=` in `settings.ini`). |
-| `--minimized` | Start in the tray (used by *Start with Windows*). |
+| `--minimized` | Start in the tray (used by *Start with Windows* and *Start when I log in*). |
+
+On Linux, `--version` prints the version, and setting `ROMCON_INPUT` to `xtest` or `uinput` picks how input is sent, whatever the desktop.
 
 ### Testing against a real server
 
@@ -158,3 +219,5 @@ cd android
 $env:ROMCON_TEST_HOST="127.0.0.1"; $env:ROMCON_TEST_PORT="50599"; $env:ROMCON_TEST_PIN="123456"
 .\gradlew.bat testDebugUnitTest
 ```
+
+The same works against the Linux app, run with the same flags: in WSL, use the WSL address (`hostname -I`) as `ROMCON_TEST_HOST`, so UDP reaches it too.

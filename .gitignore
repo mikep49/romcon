@@ -1,6 +1,11 @@
 # Windows build output
 windows/bin/
 
+# Linux build output
+linux/bin/
+linux/obj/
+linux/build/
+
 # Android build output and local config
 android/.gradle/
 android/build/
