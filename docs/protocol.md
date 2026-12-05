@@ -1,6 +1,6 @@
 # RomCon protocol, version 1
 
-Both apps implement this: `windows/src/Protocol.cs` and `android/app/src/main/java/dev/romcon/net/Protocol.kt`.
+The apps implement this in `windows/src/Protocol.cs` and `android/app/src/main/java/dev/romcon/net/Protocol.kt`. The Linux app compiles in the Windows app's `Protocol.cs`, so the two PC apps share one copy. The Linux app takes the same Windows key codes and wheel units, and turns them into Linux ones itself. It also leaves out the UAC messages, since it never has a prompt to report.
 
 ## Discovery (UDP 50506)
 
