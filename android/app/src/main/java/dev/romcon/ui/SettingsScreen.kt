@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -41,6 +45,8 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,10 +83,12 @@ import dev.romcon.SettingsPage
 import dev.romcon.data.AppSettings
 import dev.romcon.data.BarButton
 import dev.romcon.data.BarItem
+import dev.romcon.data.SavedPc
 import dev.romcon.data.ThemeMode
 import dev.romcon.data.Transport
 import dev.romcon.input.Feel
 import dev.romcon.input.Haptics
+import dev.romcon.media.BackgroundLimit
 import dev.romcon.media.LinkStatus
 import dev.romcon.media.MediaLink
 import dev.romcon.update.UpdateStage
@@ -91,12 +99,25 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(vm: AppViewModel) {
     val s by vm.settings.collectAsStateWithLifecycle()
+    val pcs by vm.pcs.collectAsStateWithLifecycle()
     val page = vm.settingsPage
+    // A page of one PC's own settings says which PC's they are.
+    val pcName = pcs.firstOrNull { it.id == vm.settingsPcId }?.name?.takeIf { s.perPc && page?.perPc == true }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (page == SettingsPage.SHORTCUT) vm.shortcutEditorTitle else page?.title ?: "Settings") },
+                title = {
+                    val title = if (page == SettingsPage.SHORTCUT) vm.shortcutEditorTitle else page?.title ?: "Settings"
+                    if (pcName == null) {
+                        Text(title)
+                    } else {
+                        Column {
+                            Text(title)
+                            Text(pcName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                },
                 navigationIcon = { IconButton(onClick = vm::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
             )
         },
@@ -122,6 +143,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     SettingsPage.MEDIA -> MediaSettings(vm, s)
                     SettingsPage.CONNECTION -> ConnectionSettings(vm, s)
                     SettingsPage.GENERAL -> GeneralSettings(vm, s)
+                    SettingsPage.PCS -> PcsSettings(vm, s)
                 }
                 Spacer(Modifier.padding(bottom = 24.dp))
             }
@@ -140,6 +162,7 @@ private val SettingsPage.title: String
         SettingsPage.MEDIA -> "Media controls"
         SettingsPage.CONNECTION -> "Connection"
         SettingsPage.GENERAL -> "General"
+        SettingsPage.PCS -> "Your PCs"
     }
 
 private val ThemeMode.label: String
@@ -152,26 +175,73 @@ private val ThemeMode.label: String
 
 @Composable
 private fun SettingsHome(vm: AppViewModel, s: AppSettings) {
-    PageLink(Icons.Filled.Palette, "Appearance", "Theme: ${s.theme.label}") { vm.openSettingsPage(SettingsPage.APPEARANCE) }
-    PageLink(Icons.Filled.Mouse, "Mouse", "Pointer speed, scrolling, tap to click") { vm.openSettingsPage(SettingsPage.MOUSE) }
-    PageLink(Icons.Filled.Keyboard, "Keyboard", "Modifier keys and typing") { vm.openSettingsPage(SettingsPage.KEYBOARD) }
-    PageLink(
-        Icons.Filled.Vibration,
-        "Haptics",
-        when {
-            !vm.haptics.available -> "Not on this phone"
-            s.haptics -> "Intensity ${s.hapticIntensity}%"
-            else -> "Off"
-        },
-    ) { vm.openSettingsPage(SettingsPage.HAPTICS) }
-    PageLink(Icons.Filled.TouchApp, "Bottom bar", s.bottomBar.joinToString(", ") { s.titleOf(it) }) { vm.openSettingsPage(SettingsPage.BOTTOM_BAR) }
-    PageLink(
-        Icons.Filled.PlayCircle,
-        "Media controls",
-        if (s.lockScreenMedia) "On the lock screen" else "Off",
-    ) { vm.openSettingsPage(SettingsPage.MEDIA) }
-    PageLink(Icons.Filled.SwapVert, "Connection", "Pointer movement over ${s.transport.name}") { vm.openSettingsPage(SettingsPage.CONNECTION) }
-    PageLink(Icons.Filled.Tune, "General", "Keep screen on, lock button") { vm.openSettingsPage(SettingsPage.GENERAL) }
+    val pcs by vm.pcs.collectAsStateWithLifecycle()
+    val pc = pcs.firstOrNull { it.id == vm.settingsPcId }
+
+    val appearance = @Composable { PageLink(Icons.Filled.Palette, "Appearance", "Theme: ${s.theme.label}") { vm.openSettingsPage(SettingsPage.APPEARANCE) } }
+    val mouse = @Composable { PageLink(Icons.Filled.Mouse, "Mouse", "Pointer speed, scrolling, tap to click") { vm.openSettingsPage(SettingsPage.MOUSE) } }
+    val keyboard = @Composable { PageLink(Icons.Filled.Keyboard, "Keyboard", "Modifier keys and typing") { vm.openSettingsPage(SettingsPage.KEYBOARD) } }
+    val haptics = @Composable {
+        PageLink(
+            Icons.Filled.Vibration,
+            "Haptics",
+            when {
+                !vm.haptics.available -> "Not on this phone"
+                s.haptics -> "Intensity ${s.hapticIntensity}%"
+                else -> "Off"
+            },
+        ) { vm.openSettingsPage(SettingsPage.HAPTICS) }
+    }
+    val bottomBar = @Composable {
+        PageLink(Icons.Filled.TouchApp, "Bottom bar", s.bottomBar.joinToString(", ") { s.titleOf(it) }) { vm.openSettingsPage(SettingsPage.BOTTOM_BAR) }
+    }
+    val media = @Composable {
+        PageLink(
+            Icons.Filled.PlayCircle,
+            "Media controls",
+            when {
+                !s.lockScreenMedia -> "Off"
+                s.backgroundMinutes == BackgroundLimit.NONE -> "On the lock screen"
+                else -> "On the lock screen, up to ${BackgroundLimit.label(s.backgroundMinutes)} after you close the app"
+            },
+        ) { vm.openSettingsPage(SettingsPage.MEDIA) }
+    }
+    val connection = @Composable {
+        PageLink(Icons.Filled.SwapVert, "Connection", "Pointer movement over ${s.transport.name}") { vm.openSettingsPage(SettingsPage.CONNECTION) }
+    }
+    val general = @Composable { PageLink(Icons.Filled.Tune, "General", "Keep screen on, lock button") { vm.openSettingsPage(SettingsPage.GENERAL) } }
+    val yourPcs = @Composable {
+        PageLink(
+            Icons.Filled.Computer,
+            "Your PCs",
+            if (s.perPc) "Different settings for each PC" else "Same settings for every PC",
+        ) { vm.openSettingsPage(SettingsPage.PCS) }
+    }
+
+    if (s.perPc && pc != null) {
+        // The PC's own settings come first, under the PC they're for; then the ones every PC shares.
+        PcPicker(pcs, pc, onPick = { vm.showSettingsOf(it.id) })
+        mouse()
+        keyboard()
+        bottomBar()
+        connection()
+        general()
+        Section("For every PC")
+        appearance()
+        haptics()
+        media()
+        yourPcs()
+    } else {
+        appearance()
+        mouse()
+        keyboard()
+        haptics()
+        bottomBar()
+        media()
+        connection()
+        general()
+        yourPcs()
+    }
 
     Section("Updates")
     UpdateSettings(vm)
@@ -237,6 +307,15 @@ private fun MouseSettings(vm: AppViewModel, s: AppSettings) {
     SwitchSetting("Tap to click", null, s.tapToClick) { v -> vm.updateSettings { it.copy(tapToClick = v) } }
     if (!s.tapToClick && BarItem.Builtin(BarButton.LEFT_CLICK) !in s.bottomBar) {
         Help("To click, add Left click to the bottom bar.")
+    }
+    SwitchSetting("Back button", "At the bottom of the trackpad, like a mouse's side button", s.backButton) { v ->
+        vm.updateSettings { it.copy(backButton = v) }
+    }
+    SwitchSetting("Forward button", "At the bottom of the trackpad, like a mouse's side button", s.forwardButton) { v ->
+        vm.updateSettings { it.copy(forwardButton = v) }
+    }
+    SwitchSetting("Desktop buttons", "At the top of the trackpad when the PC has more than one virtual desktop", s.desktopButtons) { v ->
+        vm.updateSettings { it.copy(desktopButtons = v) }
     }
 
     Section("Scrolling")
@@ -362,7 +441,10 @@ private fun BottomBarSettings(vm: AppViewModel, s: AppSettings) {
     }
 
     Section("Your shortcuts")
-    Help("Buttons that press the keys you choose on the PC, like Alt+Space to open a launcher.")
+    Help(
+        "Buttons that press the keys you choose on the PC, like Alt+Space to open a launcher." +
+            if (s.perPc) " Every PC has the same shortcuts; add the ones you want to this PC's bar." else "",
+    )
     s.shortcuts.forEach { sc ->
         val item = BarItem.Custom(sc.id)
         key(item) {
@@ -466,7 +548,17 @@ private fun MediaSettings(vm: AppViewModel, s: AppSettings) {
     }
 
     Section("In the background")
-    Help("RomCon stays connected to see what's playing. It uses very little battery.")
+    Help("RomCon stays connected to see what's playing, using very little battery. How long should it stay after you close the app?")
+    Column(Modifier.selectableGroup()) {
+        BackgroundLimit.CHOICES.forEach { minutes ->
+            RadioSetting(BackgroundLimit.label(minutes), null, selected = s.backgroundMinutes == minutes) {
+                vm.updateSettings { it.copy(backgroundMinutes = minutes) }
+            }
+        }
+    }
+    if (s.backgroundMinutes != BackgroundLimit.NONE) Help("Then it stops until you open RomCon again.")
+
+    Section("Notification")
     BackgroundNotificationNote()
 }
 
@@ -534,7 +626,8 @@ private fun ConnectionSettings(vm: AppViewModel, s: AppSettings) {
 
     if (s.transport == Transport.UDP) {
         Section("Status")
-        val connected = conn as? ConnState.Connected
+        // With each PC's own settings open, the connection's status is only news on the connected PC's page.
+        val connected = (conn as? ConnState.Connected)?.takeIf { !s.perPc || it.pc.id == vm.settingsPcId }
         Help(
             when {
                 connected == null -> "Starts when you connect. If UDP can't get through, TCP is used."
@@ -550,6 +643,69 @@ private fun ConnectionSettings(vm: AppViewModel, s: AppSettings) {
 private fun GeneralSettings(vm: AppViewModel, s: AppSettings) {
     SwitchSetting("Keep screen on", null, s.keepScreenOn) { v -> vm.updateSettings { it.copy(keepScreenOn = v) } }
     SwitchSetting("Lock PC button", null, s.lockButton) { v -> vm.updateSettings { it.copy(lockButton = v) } }
+}
+
+@Composable
+private fun PcsSettings(vm: AppViewModel, s: AppSettings) {
+    val pcs by vm.pcs.collectAsStateWithLifecycle()
+
+    Column(Modifier.selectableGroup()) {
+        RadioSetting("Same settings for every PC", "A change applies to all of them", selected = !s.perPc) { vm.setPerPc(false) }
+        RadioSetting("Different settings for each PC", "Set up each PC its own way", selected = s.perPc) { vm.setPerPc(true) }
+    }
+
+    Section("What each PC has for itself")
+    Help("Its bottom bar, and its mouse, keyboard, connection and general settings.")
+    Help("The theme, haptics and media controls are the same for every PC. So are your shortcuts, but each PC has its own choice of them on its bar.")
+
+    if (s.perPc) {
+        Section("How it works")
+        Help(
+            if (pcs.isEmpty()) {
+                "Pair a PC to give it settings of its own."
+            } else {
+                "Each PC starts with the settings they shared. Choose which PC's settings to change at the top of Settings. " +
+                    "While you're connected, they're the connected PC's."
+            },
+        )
+        Help("If you go back to the same settings for every PC, each PC keeps its own for if you switch again.")
+    }
+}
+
+/** Chooses which PC's own settings Settings shows. */
+@Composable
+private fun PcPicker(pcs: List<SavedPc>, pc: SavedPc, onPick: (SavedPc) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val choice = pcs.size > 1
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = choice, role = Role.DropdownList) { open = true }
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Settings for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(pc.name, style = MaterialTheme.typography.titleMedium)
+            }
+            if (choice) Icon(Icons.Filled.ArrowDropDown, contentDescription = "Choose another PC", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            pcs.forEach { other ->
+                DropdownMenuItem(
+                    text = { Text(other.name) },
+                    trailingIcon = if (other.id == pc.id) ({ Icon(Icons.Filled.Check, contentDescription = "Showing") }) else null,
+                    onClick = {
+                        open = false
+                        onPick(other)
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable

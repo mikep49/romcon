@@ -19,13 +19,15 @@ Everything the [README](../README.md) leaves out.
 - Two-finger scroll, vertical and horizontal, with momentum and a natural/traditional switch.
 - Double-tap and drag to drag (selecting text, moving windows), like a laptop touchpad.
 - A scroll bar down the right side of the pad: slide one finger along it to scroll.
+- Optional Back and Forward buttons along the bottom of the pad. They're a mouse's side buttons, so they go back and forward in browsers, File Explorer and most other apps. Turn on either or both under Settings, Mouse.
+- Optional desktop buttons along the top of the pad: 1, 2, 3 and so on, one for each of the PC's virtual desktops (the ones Task View shows), with the one on screen picked out. Tap one to go straight to it. They only appear while the PC has more than one desktop, and follow along as you add, remove or switch desktops on the PC. Turn them on under Settings, Mouse.
 - Haptic feedback, like a laptop's haptic touchpad: a click when you tap, a firmer one for right and middle clicks, and a click as a drag starts with a lighter one as you let go. The Left, Right and Middle buttons on the bottom bar click down and up the same way, and keys click too. The scroll bar ticks like a mouse wheel as you slide along it.
 - Turn haptics off, or set how strong they are, under Settings, Haptics. Each step of the slider clicks at its strength, so you can pick one by feel. From Android 13, Android's own *Touch feedback* (under Sound & vibration) also has to be on; the Haptics page says when it isn't.
 
 ### Bottom bar
 
 - Keyboard, Windows key and Shortcuts sit under the pad by default.
-- Choose your own buttons, up to five, and their order in Settings: Keys, Send text, Switch app, Task View, Show desktop, Esc, Enter, Copy, Paste, play/pause, volume, mute, and Left / Right / Middle click (hold one and move with another finger to drag).
+- Choose your own buttons, up to five, and their order in Settings: Keys, Media (opens the panel on its play, skip and volume keys), Send text, Switch app, Task View, Show desktop, Esc, Enter, Copy, Paste, play/pause, volume, mute, and Left / Right / Middle click (hold one and move with another finger to drag).
 - Make your own buttons under Settings, Bottom bar, Your shortcuts. Each one presses a hotkey you pick on the PC, such as Alt+Space to open Flow Launcher or Raycast. It can also press several hotkeys one after another, like Ctrl+K then Ctrl+C, with a wait of up to a minute between any two: F12, half a second, then F8, say. While a button waits, it stays lit; tap it again to stop it. The keys you can pick are Ctrl, Alt, Shift and Win with any letter, number, F1–F24, symbol, number-pad, arrow, editing or media key. A modifier key can also be pressed on its own.
 - Give a button a name and an icon: one of the built-in icons, or a picture from your phone, such as the app's logo. A new button goes on the bar if there's room. Your buttons also appear at the start of the Shortcuts panel, so ones that don't fit on the bar are still a tap away.
 
@@ -52,6 +54,7 @@ Everything the [README](../README.md) leaves out.
 - They appear when playback starts and go away when it stops. A paused player keeps them for 10 minutes, so you can resume.
 - While the PC is playing, the phone's volume buttons change the PC's volume. This can be turned off.
 - You don't need to open the app. After pairing, the phone stays connected to the PC in the background, also after a restart. That connection can't control the pointer or keyboard, and it sends nothing while nothing changes, so the phone can sleep.
+- To have it stop a while after you close the app, choose how long it stays (30 minutes to 8 hours) under Settings, Media controls. It starts again when you open the app. The default is no limit.
 - Android requires a notification for an app that stays connected like this. It's silent and never on the lock screen. To hide it, long-press it and turn it off.
 - The setting is under Settings, Media controls. Both apps need a version that has this; an older RomCon on the PC is left alone until you update it and connect to it once from the app.
 - With several paired PCs, the phone stays with one at a time: the most recently used one it can reach.
@@ -69,6 +72,15 @@ Everything the [README](../README.md) leaves out.
 ### Themes
 
 Both apps offer System default, Light, Dark and OLED black. On the PC, the theme is on the **Settings** tab.
+
+### Settings for each PC
+
+With more than one PC, the phone can use the same settings for all of them (the default) or different settings for each. Choose under Settings, Your PCs.
+
+- With different settings, each PC has its own bottom bar and its own Mouse, Keyboard, Connection and General settings. The theme, haptics and media controls stay the same for every PC.
+- Your shortcuts are shared too: make one once, then add it to the bar of each PC that should have it.
+- The top of Settings says which PC's settings you're changing: the connected PC's, or else the last one you used. Tap it to pick another.
+- A PC starts with the settings all PCs shared until you change something for it. Going back to the same settings for every PC brings back the shared ones, and each PC keeps its own for if you switch again.
 
 ## Managing phones
 
@@ -124,6 +136,8 @@ Tag a release `v<version>`, matching `versionName` in `android/app/build.gradle.
 | TCP 50505 | Control connection |
 | UDP 50505 | Pointer movement, when the phone is set to UDP |
 | UDP 50506 | Discovery |
+
+If Windows has reserved 50505 (it lends ports above 49152 to Hyper-V, WSL and Docker), RomCon moves to 45505, 46505 or 47505 and saves that as `port=` in `settings.ini`. Paired phones find it there by themselves.
 
 The wire format is in [protocol.md](protocol.md).
 

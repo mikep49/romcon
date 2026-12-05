@@ -15,6 +15,8 @@ ROMCON!1
 
 ## Control connection (TCP 50505, TLS)
 
+When the PC can't listen on its port (Windows reserves random blocks of ports above 49152 for Hyper-V, WSL and Docker, and one can cover 50505), it tries 45505, 46505 and 47505 in that order and keeps the first that works. A phone that can't reach a paired PC on its saved port tries those same ports, still pinning the PC's certificate, and saves the one that answers.
+
 The phone opens TCP, then TLS 1.2. The PC presents a self-signed RSA-2048 certificate. The phone doesn't validate it against any CA. Instead it compares the certificate's SHA-256 with the fingerprint it pinned at pairing, and refuses any other. The 8-character *PC code* shown while pairing is the first 8 hex digits of that fingerprint, uppercased and split 4+4.
 
 ### Frames
@@ -61,6 +63,7 @@ Phone to PC:
 | `0x21` | KEY | `u16 virtualKey` (Windows VK code), `u8 action` (0 up, 1 down, 2 tap), `u8 mods` (tap only) |
 | `0x22` | CHAR_WITH_MODS | `u8 mods`, `u16 utf16char`: the PC finds the key for the character on its current layout and taps it with the modifiers |
 | `0x30` | COMMAND | `u8 command` (1 = lock the workstation) |
+| `0x31` | SWITCH_DESKTOP | `u8 index`: show that virtual desktop, 0 being the first |
 | `0x40` | MEDIA_COMMAND | `u8 command`, `u32 value`: see *Media link* |
 
 `mods` bits: 1 Ctrl, 2 Alt, 4 Shift, 8 Win.
@@ -75,8 +78,11 @@ PC to phone:
 | `0x86` | UDP_PONG | none. The PC received a PING by UDP. |
 | `0x87` | MEDIA | What's playing: see *Media link* |
 | `0x88` | MEDIA_ART | A piece of the artwork: see *Media link* |
+| `0x89` | DESKTOPS | `u8 count`, `u8 current` (0 is the first). The PC's virtual desktops, sent after STATUS and whenever one is added, removed or shown. A PC that predates it never sends it, and the phone takes that as one desktop. |
 
 Receivers ignore frame types they don't know, so either side can add messages without breaking the other.
+
+The PC reads its desktops from where Explorer keeps them in the registry and switches with Ctrl+Win+Left and Right, one desktop at a time, waiting for each before the next. While it's on its way it sends no DESKTOPS; once it gets there, or can't go any further, it sends one, even if nothing changed, so the phone that asked shows where the PC really is.
 
 The PC tracks buttons and keys each phone holds down (MOUSE_BUTTON, KEY down/up) and releases them when the connection ends.
 
@@ -122,7 +128,7 @@ MEDIA_COMMAND, phone to PC, is `u8 command`, `u32 value`:
 | 4 | Previous | unused |
 | 5 | Seek | position in milliseconds |
 | 6 | Set volume | 0..100 |
-| 7 | Adjust volume | change in percent, a two's-complement `i32`. Turning a muted PC up unmutes it. |
+| 7 | Adjust volume | change in percent, a two's-complement `i32`. Turning a muted PC up unmutes it from 0; turning it down leaves it muted. The PC may round the change to its own volume steps. |
 
 Playback commands go to the player the last MEDIA described. The PC doesn't answer a command; the result arrives as the next MEDIA.
 

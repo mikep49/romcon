@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("RomCon")]
 [assembly: AssemblyProduct("RomCon")]
 [assembly: AssemblyDescription("Control this PC from your Android phone")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace RomCon
 {
@@ -111,7 +111,11 @@ namespace RomCon
                     AppDomain.CurrentDomain.UnhandledException += (s, e) => Fatal(e.ExceptionObject as Exception);
 
                     var config = Config.Load(options.DataDir);
-                    if (options.Port.HasValue) config.Port = options.Port.Value;
+                    if (options.Port.HasValue)
+                    {
+                        config.Port = options.Port.Value;
+                        config.PortFromCommandLine = true;
+                    }
                     Log.Init(config.Dir);
                     KeepResponsive();
 

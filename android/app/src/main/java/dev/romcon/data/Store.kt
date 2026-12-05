@@ -1,10 +1,12 @@
 package dev.romcon.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.edit
 import dev.romcon.input.Haptics
+import dev.romcon.media.BackgroundLimit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -38,6 +40,7 @@ enum class BarButton(val label: String, val title: String, val summary: String? 
     WINDOWS("Windows", "Windows key"),
     SHORTCUTS("Shortcuts", "Shortcuts", "Copy, paste, undo and more"),
     KEYS("Keys", "Keys", "Esc, Tab, arrows, F1–F12"),
+    MEDIA("Media", "Media", "Play, skip tracks and volume"),
     SEND_TEXT("Send text", "Send text", "Write on the phone, send it in one go"),
     SWITCH_APP("Switch app", "Switch app", "Alt+Tab"),
     TASK_VIEW("Task view", "Task view", "Win+Tab"),
@@ -69,6 +72,12 @@ data class AppSettings(
     val scrollBar: Boolean = true,
     val scrollBarReversed: Boolean = false,
     val tapToClick: Boolean = true,
+    /** A Back button along the bottom of the trackpad, like a mouse's side button. */
+    val backButton: Boolean = false,
+    /** A Forward button along the bottom of the trackpad, beside Back when both are on. */
+    val forwardButton: Boolean = false,
+    /** Numbered buttons along the top of the trackpad, one per virtual desktop on the PC, when it has more than one. */
+    val desktopButtons: Boolean = false,
     val typingPreview: Boolean = true,
     /** The phone keyboard closes after its Enter key, as after sending a message or a search. */
     val hideKeyboardOnEnter: Boolean = true,
@@ -86,7 +95,36 @@ data class AppSettings(
     val lockScreenMedia: Boolean = true,
     /** While the PC plays, the phone's volume buttons change the PC's volume. */
     val volumeKeys: Boolean = true,
+    /** How long the media link stays connected after the app is closed, in minutes, or [BackgroundLimit.NONE]. */
+    val backgroundMinutes: Int = BackgroundLimit.NONE,
+    /**
+     * Each paired PC keeps its own bottom bar, mouse, keyboard, connection and general settings (see [withPcPart]),
+     * instead of all PCs sharing these. The rest, and the shortcuts themselves, stay the same for every PC.
+     */
+    val perPc: Boolean = false,
 ) {
+    /** These settings, with the ones a PC can have for itself taken from [pc]. */
+    fun withPcPart(pc: AppSettings): AppSettings = copy(
+        bottomBar = pc.bottomBar,
+        pointerSpeed = pc.pointerSpeed,
+        acceleration = pc.acceleration,
+        scrollSpeed = pc.scrollSpeed,
+        naturalScroll = pc.naturalScroll,
+        smoothScroll = pc.smoothScroll,
+        scrollMomentum = pc.scrollMomentum,
+        scrollBar = pc.scrollBar,
+        scrollBarReversed = pc.scrollBarReversed,
+        tapToClick = pc.tapToClick,
+        backButton = pc.backButton,
+        forwardButton = pc.forwardButton,
+        desktopButtons = pc.desktopButtons,
+        typingPreview = pc.typingPreview,
+        hideKeyboardOnEnter = pc.hideKeyboardOnEnter,
+        keepScreenOn = pc.keepScreenOn,
+        lockButton = pc.lockButton,
+        transport = pc.transport,
+    )
+
     fun shortcut(id: String): CustomShortcut? = shortcuts.firstOrNull { it.id == id }
 
     /** The name Settings shows for a button on the bar. */
@@ -97,7 +135,7 @@ data class AppSettings(
 }
 
 /** Everything lives in app-private storage, and backups are disabled in the manifest so tokens never leave the phone. */
-class Store(context: Context) {
+class Store(private val context: Context) {
     private val prefs = context.getSharedPreferences("romcon", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
 
@@ -156,60 +194,104 @@ class Store(context: Context) {
         prefs.edit { putString("pcs", array.toString()) }
     }
 
+    /** The settings every PC shares, or, with [AppSettings.perPc], the ones a PC starts with until it has its own. */
     fun loadSettings(): AppSettings {
         val d = AppSettings()
         val shortcuts = loadShortcuts()
-        return AppSettings(
+        return readPcPart(prefs, d, shortcuts.map { it.id }.toSet()).copy(
             theme = prefs.getString("theme", null)?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: d.theme,
-            bottomBar = BarItem.parse(prefs.getString("bottomBar", null), shortcuts.map { it.id }.toSet()),
             shortcuts = shortcuts,
-            pointerSpeed = prefs.getFloat("pointerSpeed", d.pointerSpeed),
-            acceleration = prefs.getFloat("acceleration", d.acceleration),
-            scrollSpeed = prefs.getFloat("scrollSpeed", d.scrollSpeed),
-            naturalScroll = prefs.getBoolean("naturalScroll", d.naturalScroll),
-            smoothScroll = prefs.getBoolean("smoothScroll", d.smoothScroll),
-            scrollMomentum = prefs.getBoolean("scrollMomentum", d.scrollMomentum),
-            scrollBar = prefs.getBoolean("scrollBar", d.scrollBar),
-            scrollBarReversed = prefs.getBoolean("scrollBarReversed", d.scrollBarReversed),
-            tapToClick = prefs.getBoolean("tapToClick", d.tapToClick),
-            typingPreview = prefs.getBoolean("typingPreview", d.typingPreview),
-            hideKeyboardOnEnter = prefs.getBoolean("hideKeyboardOnEnter", d.hideKeyboardOnEnter),
             haptics = prefs.getBoolean("haptics", d.haptics),
             hapticIntensity = prefs.getInt("hapticIntensity", d.hapticIntensity).coerceIn(Haptics.MIN_INTENSITY, Haptics.MAX_INTENSITY),
             scrollNotches = prefs.getBoolean("scrollNotches", d.scrollNotches),
-            keepScreenOn = prefs.getBoolean("keepScreenOn", d.keepScreenOn),
-            lockButton = prefs.getBoolean("lockButton", d.lockButton),
-            transport = prefs.getString("transport", null)?.let { name -> Transport.entries.firstOrNull { it.name == name } } ?: d.transport,
             lockScreenMedia = prefs.getBoolean("lockScreenMedia", d.lockScreenMedia),
             volumeKeys = prefs.getBoolean("volumeKeys", d.volumeKeys),
+            backgroundMinutes = prefs.getInt("backgroundMinutes", d.backgroundMinutes).takeIf { it in BackgroundLimit.CHOICES } ?: d.backgroundMinutes,
+            perPc = prefs.getBoolean("perPc", d.perPc),
         )
     }
 
     fun saveSettings(s: AppSettings) {
         prefs.edit {
+            writePcPart(s)
             putString("theme", s.theme.name)
-            putString("bottomBar", BarItem.format(s.bottomBar))
             putString("shortcuts", shortcutsJson(s.shortcuts))
-            putFloat("pointerSpeed", s.pointerSpeed)
-            putFloat("acceleration", s.acceleration)
-            putFloat("scrollSpeed", s.scrollSpeed)
-            putBoolean("naturalScroll", s.naturalScroll)
-            putBoolean("smoothScroll", s.smoothScroll)
-            putBoolean("scrollMomentum", s.scrollMomentum)
-            putBoolean("scrollBar", s.scrollBar)
-            putBoolean("scrollBarReversed", s.scrollBarReversed)
-            putBoolean("tapToClick", s.tapToClick)
-            putBoolean("typingPreview", s.typingPreview)
-            putBoolean("hideKeyboardOnEnter", s.hideKeyboardOnEnter)
             putBoolean("haptics", s.haptics)
             putInt("hapticIntensity", s.hapticIntensity)
             putBoolean("scrollNotches", s.scrollNotches)
-            putBoolean("keepScreenOn", s.keepScreenOn)
-            putBoolean("lockButton", s.lockButton)
-            putString("transport", s.transport.name)
             putBoolean("lockScreenMedia", s.lockScreenMedia)
             putBoolean("volumeKeys", s.volumeKeys)
+            putInt("backgroundMinutes", s.backgroundMinutes)
+            putBoolean("perPc", s.perPc)
         }
+    }
+
+    /**
+     * The settings the PC [pcId] has for itself, on top of [shared], or null if it has none yet.
+     * Each PC's are kept in a preferences file of their own, under the same names as the shared ones.
+     */
+    fun loadPcSettings(pcId: String, shared: AppSettings): AppSettings? {
+        val p = pcPrefs(pcId)
+        if (!p.contains("bottomBar")) return null
+        return shared.withPcPart(readPcPart(p, shared, shared.shortcuts.map { it.id }.toSet()))
+    }
+
+    /** Saves the part of [s] that [pcId] keeps for itself. */
+    fun savePcSettings(pcId: String, s: AppSettings) {
+        pcPrefs(pcId).edit { writePcPart(s) }
+    }
+
+    fun deletePcSettings(pcId: String) {
+        // Cleared at once (an apply() would write the file back after it's deleted), so nothing stale stays in memory either.
+        pcPrefs(pcId).edit(commit = true) { clear() }
+        context.deleteSharedPreferences(pcPrefsName(pcId))
+    }
+
+    private fun pcPrefsName(pcId: String) = "romcon_pc_" + pcId.filter { it.isLetterOrDigit() || it == '-' }
+
+    private fun pcPrefs(pcId: String) = context.getSharedPreferences(pcPrefsName(pcId), Context.MODE_PRIVATE)
+
+    /** Reads what [AppSettings.withPcPart] covers from [p], falling back to [d]; everything else comes from [d]. */
+    private fun readPcPart(p: SharedPreferences, d: AppSettings, shortcutIds: Set<String>) = d.copy(
+        bottomBar = p.getString("bottomBar", null)?.let { BarItem.parse(it, shortcutIds) } ?: d.bottomBar,
+        pointerSpeed = p.getFloat("pointerSpeed", d.pointerSpeed),
+        acceleration = p.getFloat("acceleration", d.acceleration),
+        scrollSpeed = p.getFloat("scrollSpeed", d.scrollSpeed),
+        naturalScroll = p.getBoolean("naturalScroll", d.naturalScroll),
+        smoothScroll = p.getBoolean("smoothScroll", d.smoothScroll),
+        scrollMomentum = p.getBoolean("scrollMomentum", d.scrollMomentum),
+        scrollBar = p.getBoolean("scrollBar", d.scrollBar),
+        scrollBarReversed = p.getBoolean("scrollBarReversed", d.scrollBarReversed),
+        tapToClick = p.getBoolean("tapToClick", d.tapToClick),
+        backButton = p.getBoolean("backButton", d.backButton),
+        forwardButton = p.getBoolean("forwardButton", d.forwardButton),
+        desktopButtons = p.getBoolean("desktopButtons", d.desktopButtons),
+        typingPreview = p.getBoolean("typingPreview", d.typingPreview),
+        hideKeyboardOnEnter = p.getBoolean("hideKeyboardOnEnter", d.hideKeyboardOnEnter),
+        keepScreenOn = p.getBoolean("keepScreenOn", d.keepScreenOn),
+        lockButton = p.getBoolean("lockButton", d.lockButton),
+        transport = p.getString("transport", null)?.let { name -> Transport.entries.firstOrNull { it.name == name } } ?: d.transport,
+    )
+
+    private fun SharedPreferences.Editor.writePcPart(s: AppSettings) {
+        putString("bottomBar", BarItem.format(s.bottomBar))
+        putFloat("pointerSpeed", s.pointerSpeed)
+        putFloat("acceleration", s.acceleration)
+        putFloat("scrollSpeed", s.scrollSpeed)
+        putBoolean("naturalScroll", s.naturalScroll)
+        putBoolean("smoothScroll", s.smoothScroll)
+        putBoolean("scrollMomentum", s.scrollMomentum)
+        putBoolean("scrollBar", s.scrollBar)
+        putBoolean("scrollBarReversed", s.scrollBarReversed)
+        putBoolean("tapToClick", s.tapToClick)
+        putBoolean("backButton", s.backButton)
+        putBoolean("forwardButton", s.forwardButton)
+        putBoolean("desktopButtons", s.desktopButtons)
+        putBoolean("typingPreview", s.typingPreview)
+        putBoolean("hideKeyboardOnEnter", s.hideKeyboardOnEnter)
+        putBoolean("keepScreenOn", s.keepScreenOn)
+        putBoolean("lockButton", s.lockButton)
+        putString("transport", s.transport.name)
     }
 
     private fun loadShortcuts(): List<CustomShortcut> {
@@ -253,6 +335,11 @@ class Store(context: Context) {
         }
         return array.toString()
     }
+
+    /** When the app last left the screen, by the wall clock; 0 while it's open. */
+    var closedAt: Long
+        get() = prefs.getLong("closedAt", 0)
+        set(value) = prefs.edit { putLong("closedAt", value) }
 
     /**
      * Fingerprints of paired PCs whose RomCon is too old to say what's playing. The background media link

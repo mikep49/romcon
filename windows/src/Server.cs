@@ -140,6 +140,7 @@ namespace RomCon
         readonly X509Certificate2 certificate;
         readonly InputInjector injector;
         readonly MediaWatcher media;
+        readonly VirtualDesktops desktops;
         readonly List<ClientSession> sessions = new List<ClientSession>();
         readonly List<ClientSession> mediaLinks = new List<ClientSession>();
         readonly HashSet<string> mediaAnnounced = new HashSet<string>();
@@ -171,6 +172,8 @@ namespace RomCon
             VerifyCode = Identity.VerifyCode(Fingerprint);
             Pairing.Changed += () => Changed?.Invoke();
             media.Changed += PushMedia;
+            desktops = new VirtualDesktops(injector);
+            desktops.Changed += PushDesktops;
         }
 
         public int Port => config.Port;
@@ -225,30 +228,67 @@ namespace RomCon
         public void Start()
         {
             running = true;
-            try
+            int wanted = config.Port;
+            // A port given on the command line is meant exactly; otherwise move rather than not start at all.
+            var ports = new List<int> { wanted };
+            if (!config.PortFromCommandLine) ports.AddRange(Proto.FallbackPorts.Where(p => p != wanted));
+            SocketException wantedFailure = null;
+            foreach (int port in ports)
             {
-                listener = new TcpListener(IPAddress.IPv6Any, config.Port);
-                listener.Server.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
-                listener.Start();
+                listener = Listen(port, out SocketException failure);
+                if (listener == null)
+                {
+                    if (port == wanted) wantedFailure = failure;
+                    continue;
+                }
+                if (port != wanted)
+                {
+                    // Kept from now on, so the PC stays where phones found it even once the old port is free again.
+                    Log.Info("Port " + wanted + " is unavailable (" + wantedFailure.Message + "). Moved to port " + port + ".");
+                    config.Port = port;
+                    try { config.SaveSettings(); } catch (Exception ex) { Log.Info("Couldn't save settings: " + ex.Message); }
+                }
+                break;
             }
-            catch (SocketException)
+            if (listener == null)
             {
-                try
-                {
-                    listener = new TcpListener(IPAddress.Any, config.Port);
-                    listener.Start();
-                }
-                catch (SocketException ex)
-                {
-                    StartError = "Port " + config.Port + " is unavailable: " + ex.Message;
-                    Log.Info(StartError);
-                    return;
-                }
+                StartError = "Port " + wanted + " is unavailable: " + wantedFailure.Message;
+                Log.Info(StartError);
+                return;
             }
             Log.Info("Listening on port " + config.Port + ".");
             new Thread(AcceptLoop) { IsBackground = true, Name = "accept" }.Start();
             StartPointerSocket();
             StartDiscovery();
+        }
+
+        /// <summary>A started listener on the port, over IPv6 and IPv4 where it can, or null with the reason in failure.</summary>
+        static TcpListener Listen(int port, out SocketException failure)
+        {
+            failure = null;
+            var dual = new TcpListener(IPAddress.IPv6Any, port);
+            try
+            {
+                dual.Server.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
+                dual.Start();
+                return dual;
+            }
+            catch (SocketException)
+            {
+                dual.Stop();
+            }
+            var v4 = new TcpListener(IPAddress.Any, port);
+            try
+            {
+                v4.Start();
+                return v4;
+            }
+            catch (SocketException ex)
+            {
+                v4.Stop();
+                failure = ex;
+                return null;
+            }
         }
 
         public void Stop()
@@ -372,7 +412,12 @@ namespace RomCon
                     else
                     {
                         session.Send(new FrameBuilder(Proto.Status).U8(paused ? 1 : 0).Build());
-                        lock (sessions) sessions.Add(session);
+                        lock (sessions)
+                        {
+                            sessions.Add(session);
+                            desktops.Watching = true;
+                        }
+                        SendDesktops(session, desktops.Current);
                         Log.Info(deviceName + " connected from " + address + ".");
                         Connected?.Invoke(session);
                         tcp.ReceiveTimeout = IdleTimeoutMs;
@@ -421,7 +466,11 @@ namespace RomCon
                         channel.Dispose();
                     }
                     session.Input.ReleaseAll();
-                    lock (sessions) sessions.Remove(session);
+                    lock (sessions)
+                    {
+                        sessions.Remove(session);
+                        desktops.Watching = sessions.Count > 0;
+                    }
                     Log.Info(session.DeviceName + " disconnected.");
                     Changed?.Invoke();
                 }
@@ -499,6 +548,9 @@ namespace RomCon
                 case Proto.Command:
                     if (f.U8() == Proto.CmdLock) injector.LockPc();
                     break;
+                case Proto.SwitchDesktop:
+                    desktops.SwitchTo(f.U8());
+                    break;
                 // Unknown types are ignored so newer phones can talk to older PCs.
             }
         }
@@ -508,6 +560,18 @@ namespace RomCon
             if (paused) return;
             if (type == Proto.MouseMove) injector.Move(a, b);
             else injector.Wheel(a, b);
+        }
+
+        // ---------- Virtual desktops ----------
+
+        void PushDesktops(DesktopState d)
+        {
+            foreach (var s in Sessions) SendDesktops(s, d);
+        }
+
+        static void SendDesktops(ClientSession s, DesktopState d)
+        {
+            s.Send(new FrameBuilder(Proto.Desktops).U8(d.Count).U8(d.Current).Build());
         }
 
         // ---------- Media links ----------
