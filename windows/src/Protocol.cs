@@ -34,6 +34,7 @@ namespace RomCon
         public const byte CharWithMods = 0x22;
         public const byte Command = 0x30;
         public const byte SwitchDesktop = 0x31;
+        public const byte UacAnswer = 0x32;
         public const byte MediaCommand = 0x40;
 
         // PC -> phone
@@ -46,6 +47,7 @@ namespace RomCon
         public const byte Media = 0x87;
         public const byte MediaArt = 0x88;
         public const byte Desktops = 0x89;
+        public const byte Uac = 0x8A;
 
         // A datagram is [u32 channel id][u64 counter][AES-256-GCM ciphertext][16-byte tag].
         public const int UdpKeySize = 32;
@@ -78,6 +80,12 @@ namespace RomCon
         public const int ModWin = 8;
 
         public const byte CmdLock = 1;
+
+        // UAC frame states.
+        public const byte UacNone = 0;
+        public const byte UacAsk = 1;       // Yes or No
+        public const byte UacPassword = 2;  // wants a password first, typed with the keyboard
+        public const byte UacElsewhere = 3; // open, but the phone can't answer it; the text says why
 
         public const byte MediaNone = 0;
         public const byte MediaPlaying = 1;

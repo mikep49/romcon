@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.WarningAmber
@@ -112,6 +113,7 @@ import dev.romcon.input.Vk
 import dev.romcon.net.Desktops
 import dev.romcon.net.FailKind
 import dev.romcon.net.Proto
+import dev.romcon.net.UacPrompt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -252,6 +254,21 @@ fun ControlScreen(vm: AppViewModel) {
         )
 
         KeyboardCapture(keyboard, sink, hideOnEnter = settings.hideKeyboardOnEnter)
+    }
+
+    // A UAC prompt on the PC, which the phone can answer without hunting for its buttons with the pointer.
+    (conn as? ConnState.Connected)?.let { connected ->
+        val prompt = connected.uac ?: return@let
+        UacDialog(
+            prompt,
+            pcName = connected.pc.name,
+            onAnswer = vm::answerUac,
+            onTypePassword = {
+                vm.dismissUac()
+                keyboard.show()
+            },
+            onDismiss = vm::dismissUac,
+        )
     }
 
     if (textDialog) {
@@ -650,6 +667,55 @@ private fun KeyCap(
                 }
             },
     ) { text() }
+}
+
+@Composable
+private fun UacDialog(prompt: UacPrompt, pcName: String, onAnswer: (Boolean) -> Unit, onTypePassword: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.Shield, contentDescription = null) },
+        title = { Text(if (prompt.answerable) "Allow changes on $pcName?" else "UAC prompt on $pcName") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (prompt.answerable) {
+                    Text(
+                        "Windows is asking for permission (User Account Control). This is what the prompt says:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Text(
+                            prompt.text.ifEmpty { "RomCon couldn't read what it says." },
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                        )
+                    }
+                    if (prompt.state == Proto.UAC_PASSWORD) {
+                        Text(
+                            "It wants a password. Tap Type password, type it with the keyboard, and press Enter.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(prompt.text)
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                prompt.state == Proto.UAC_PASSWORD -> TextButton(onClick = onTypePassword) { Text("Type password") }
+                prompt.answerable -> TextButton(onClick = { onAnswer(true) }) { Text("Yes") }
+                else -> TextButton(onClick = onDismiss) { Text("OK") }
+            }
+        },
+        dismissButton = if (prompt.answerable) {
+            { TextButton(onClick = { onAnswer(false) }) { Text("No") } }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable

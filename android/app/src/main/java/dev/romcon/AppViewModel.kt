@@ -1,6 +1,7 @@
 package dev.romcon
 
 import android.app.Application
+import android.app.NotificationManager
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -24,7 +25,9 @@ import dev.romcon.input.TypedLine
 import dev.romcon.input.Vk
 import dev.romcon.input.letterOrDigitVk
 import dev.romcon.media.MediaLink
+import dev.romcon.media.UacNotifications
 import dev.romcon.net.Desktops
+import dev.romcon.net.UacPrompt
 import dev.romcon.net.DiscoveredPc
 import dev.romcon.net.Discovery
 import dev.romcon.net.FailKind
@@ -67,8 +70,15 @@ sealed interface ConnState {
     /**
      * [udp] is true while pointer movement is going over UDP; it starts on TCP and switches once the PC confirms.
      * [desktops] are the PC's virtual desktops, as it last reported them.
+     * [uac] is a UAC prompt open on the PC that the phone should show, if any.
      */
-    data class Connected(val pc: SavedPc, val pcPaused: Boolean, val udp: Boolean = false, val desktops: Desktops = Desktops.SINGLE) : ConnState
+    data class Connected(
+        val pc: SavedPc,
+        val pcPaused: Boolean,
+        val udp: Boolean = false,
+        val desktops: Desktops = Desktops.SINGLE,
+        val uac: UacPrompt? = null,
+    ) : ConnState
 
     /** Needs the user: the PC forgot this phone, its identity changed, or versions don't match. */
     data class Failed(val pc: SavedPc, val kind: FailKind, val message: String) : ConnState
@@ -396,7 +406,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             attempt = 0
             lastError = null
             _conn.value = ConnState.Connected(pc, pcPaused = false)
-            val error = awaitClose(s)
+            MediaLink.controlling = pc.fingerprint
+            val error = try {
+                awaitClose(s)
+            } finally {
+                if (MediaLink.controlling == pc.fingerprint) MediaLink.controlling = null
+            }
             if (session === s) session = null
             altHeld = false
             stopShortcut()
@@ -415,6 +430,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
             override fun onDesktops(desktops: Desktops) {
                 if (session === s) _conn.update { if (it is ConnState.Connected) it.copy(desktops = desktops) else it }
+            }
+
+            override fun onUac(prompt: UacPrompt?) {
+                if (session !== s) return
+                var fresh = false
+                _conn.update {
+                    if (it !is ConnState.Connected) return@update it
+                    fresh = prompt != null && prompt.id != it.uac?.id
+                    it.copy(uac = prompt)
+                }
+                if (fresh) {
+                    feel(Feel.FIRM)
+                    // Shown here now, so not also as a notification from before the app opened.
+                    getApplication<Application>().getSystemService(NotificationManager::class.java).cancel(UacNotifications.ID_UAC)
+                }
             }
 
             override fun onUdp(active: Boolean) {
@@ -663,6 +693,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _conn.update {
             if (it is ConnState.Connected && index < it.desktops.count) it.copy(desktops = it.desktops.copy(current = index)) else it
         }
+    }
+
+    /** Presses Yes ([allow]) or No on the PC's UAC prompt, and stops showing it. */
+    fun answerUac(allow: Boolean) {
+        val prompt = (_conn.value as? ConnState.Connected)?.uac ?: return
+        session?.answerUac(prompt.id, allow)
+        dismissUac()
+    }
+
+    /** Stops showing the PC's UAC prompt without answering it. It shows again only if the PC opens another. */
+    fun dismissUac() {
+        _conn.update { if (it is ConnState.Connected) it.copy(uac = null) else it }
     }
 
     fun lockPc() {

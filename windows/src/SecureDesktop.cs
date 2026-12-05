@@ -38,6 +38,9 @@ namespace RomCon
 
         public static string PipeName(int sessionId) => "RomCon.Input." + sessionId;
 
+        /// <summary>Where the helper answers questions about UAC prompts and presses their buttons (see UacHelper).</summary>
+        public static string UacPipeName(int sessionId) => "RomCon.Uac." + sessionId;
+
         public static bool Installed
         {
             get
@@ -480,7 +483,7 @@ namespace RomCon
         const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct STARTUPINFO
+        internal struct STARTUPINFO
         {
             public int cb;
             public string lpReserved;
@@ -492,7 +495,7 @@ namespace RomCon
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        struct PROCESS_INFORMATION
+        internal struct PROCESS_INFORMATION
         {
             public IntPtr hProcess, hThread;
             public int dwProcessId, dwThreadId;
@@ -582,6 +585,8 @@ namespace RomCon
             // The thread that sends input must have no windows, or Windows won't move it to another desktop.
             var thread = new Thread(Serve) { IsBackground = false, Name = "Input helper" };
             thread.Start();
+            // UAC prompts get their own pipe, so reading one never holds up the pointer.
+            new Thread(UacHelper.Serve) { IsBackground = true, Name = "UAC helper" }.Start();
             thread.Join();
             return 0;
         }
@@ -609,12 +614,7 @@ namespace RomCon
                     pipe.WaitForConnection();
                     try
                     {
-                        if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || !ProcessIdToSessionId(pid, out uint clientSession) ||
-                            clientSession != session)
-                        {
-                            Log.Info("Helper turned away a program from another session.");
-                            continue;
-                        }
+                        if (!FromSession(pipe, session)) continue;
                         while (ReadAll(pipe, header, header.Length))
                         {
                             int magic = BitConverter.ToInt32(header, 0), size = BitConverter.ToInt32(header, 4), count = BitConverter.ToInt32(header, 8);
@@ -639,7 +639,19 @@ namespace RomCon
             }
         }
 
-        static bool ReadAll(Stream stream, byte[] buffer, int length)
+        /// <summary>Whether the program at the other end of the pipe runs in this session, as RomCon at the PC's screen does.</summary>
+        internal static bool FromSession(NamedPipeServerStream pipe, int session)
+        {
+            if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) && ProcessIdToSessionId(pid, out uint clientSession) &&
+                clientSession == session)
+            {
+                return true;
+            }
+            Log.Info("Helper turned away a program from another session.");
+            return false;
+        }
+
+        internal static bool ReadAll(Stream stream, byte[] buffer, int length)
         {
             int read = 0;
             while (read < length)
@@ -683,7 +695,7 @@ namespace RomCon
         /// A pipe only SYSTEM and administrators (running as administrator: the High label shuts out the rest) can open, which only
         /// this helper may have made.
         /// </summary>
-        static NamedPipeServerStream CreatePipe(string name)
+        internal static NamedPipeServerStream CreatePipe(string name)
         {
             if (!ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GRGW;;;BA)S:(ML;;NWNR;;;HI)", 1, out IntPtr descriptor, IntPtr.Zero))
             {

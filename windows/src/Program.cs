@@ -88,6 +88,7 @@ namespace RomCon
                 case "--service": return HelperService.Run();
                 case "--input-helper": return InputHelper.Run();
                 case "--remove-helper": return SecureDesktop.RemoveCommand();
+                case UacProbe.Argument: return UacProbe.Run(args);
             }
 
             var options = Options.Parse(args);
