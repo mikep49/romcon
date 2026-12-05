@@ -39,6 +39,11 @@ namespace RomCon
             {
                 try { Startup.Settle(config.AlwaysAdmin); }
                 catch (Exception ex) { Log.Info("Couldn't update how RomCon starts with Windows: " + ex.Message); }
+                if (!options.InstallHelper) ThreadPool.QueueUserWorkItem(_ => SecureDesktop.UpdateIfOutdated());
+            }
+            else if (SecureDesktop.Installed)
+            {
+                Log.Info("Phones can control UAC prompts and the lock screen only while RomCon runs as administrator.");
             }
 
             var certificate = Identity.LoadOrCreate(config.Dir);
@@ -106,6 +111,13 @@ namespace RomCon
                 Updater.Check(true);
             };
             updateTimer.Start();
+
+            // Restarted as administrator to install the helper for UAC prompts and the lock screen.
+            if (options.InstallHelper && IsElevated)
+            {
+                form.ShowSettings();
+                form.InstallHelper();
+            }
         }
 
         public static bool IsElevated
@@ -137,19 +149,19 @@ namespace RomCon
         }
 
         /// <summary>Restarts RomCon as administrator. False if Windows didn't let it, usually because the user said no.</summary>
-        public bool RestartElevated()
+        public bool RestartElevated(bool installHelper = false)
         {
-            if (!StartElevated(options, !form.Visible)) return false; // with the window open, it comes back open
+            if (!StartElevated(options, !form.Visible, installHelper)) return false; // with the window open, it comes back open
             Exit();
             return true;
         }
 
         /// <summary>Starts another RomCon with the same options as administrator, which takes over once this one exits.</summary>
-        public static bool StartElevated(Options options, bool minimized)
+        public static bool StartElevated(Options options, bool minimized, bool installHelper = false)
         {
             try
             {
-                var start = new ProcessStartInfo(Application.ExecutablePath, options.RestartArgs(minimized)) { UseShellExecute = true, Verb = "runas" };
+                var start = new ProcessStartInfo(Application.ExecutablePath, options.RestartArgs(minimized, installHelper)) { UseShellExecute = true, Verb = "runas" };
                 Process.Start(start);
                 return true;
             }
@@ -158,6 +170,55 @@ namespace RomCon
                 if (ex.NativeErrorCode != 1223) Log.Info("Couldn't restart as administrator: " + ex.Message); // 1223: the user said no
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Installs or removes the helper for UAC prompts and the lock screen in the background, then calls done on the UI thread
+        /// with null if it worked, "" if the user said no or was already told why not, or else what went wrong. Installing needs
+        /// RomCon running as administrator. Removing without that asks Windows to run a separate RomCon as administrator for it.
+        /// </summary>
+        public void ChangeHelper(bool install, Action<string> done)
+        {
+            if (install || IsElevated)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    string error = null;
+                    try
+                    {
+                        if (install) SecureDesktop.Install(); else SecureDesktop.Remove();
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.Message;
+                        Log.Info("Couldn't " + (install ? "install" : "remove") + " the helper for UAC prompts and the lock screen: " + error);
+                    }
+                    OnUi(() => done(error));
+                });
+                return;
+            }
+
+            Process remover;
+            try
+            {
+                remover = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--remove-helper") { UseShellExecute = true, Verb = "runas" });
+            }
+            catch (Win32Exception ex)
+            {
+                done(ex.NativeErrorCode == 1223 ? "" : ex.Message); // 1223: the user said no
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                int code;
+                using (remover)
+                {
+                    remover.WaitForExit();
+                    code = remover.ExitCode;
+                }
+                if (code == 0) Log.Info("Removed the helper for UAC prompts and the lock screen.");
+                OnUi(() => done(code == 0 ? null : "")); // the remover showed what went wrong
+            });
         }
 
         public void Exit()
