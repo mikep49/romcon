@@ -31,6 +31,9 @@ $sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object {
 $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Security.dll', 'System.Runtime.dll', 'System.ServiceProcess.dll',
     'Microsoft.CSharp.dll', 'System.Web.Extensions.dll' |
     ForEach-Object { "/reference:$(Join-Path $fx $_)" }
+# UI Automation, which reads UAC prompts and presses their buttons. Part of WPF, which ships with the framework.
+$refs += 'UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll' |
+    ForEach-Object { "/reference:$(Join-Path $fx "WPF\$_")" }
 # Windows' own descriptions of its media APIs ("what's playing"), which name their basic types through System.Runtime.
 # They're only read at compile time, and they come with Windows, so no Windows SDK is needed. The price is that the
 # framework's helpers for these APIs (AsTask, AsStream) can't be used: those are compiled against the SDK's one big Windows.winmd.

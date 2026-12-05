@@ -47,7 +47,7 @@ namespace RomCon
             }
 
             var certificate = Identity.LoadOrCreate(config.Dir);
-            server = new RemoteServer(config, certificate, new InputInjector(options.DryRun), new MediaWatcher(options.DryRun));
+            server = new RemoteServer(config, certificate, new InputInjector(options.DryRun), new MediaWatcher(options.DryRun), new UacWatcher(options.DryRun));
 
             Icon appIcon = LoadAppIcon(SystemInformation.SmallIconSize);
             iconIdle = appIcon;

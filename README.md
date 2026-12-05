@@ -62,7 +62,7 @@ Closing the PC window leaves RomCon running in the tray. Turn on **Start with Wi
 
 Windows itself blocks a few things:
 
-- **Lock screen and UAC prompts.** To unlock the PC or click *Yes* on a UAC prompt from the phone, turn on **Control UAC prompts and the lock screen** on RomCon's Settings tab. It adds a small Windows service, and turning it off removes it again. Without it, you can lock the PC from the phone, but you unlock it at the PC.
+- **Lock screen and UAC prompts.** To unlock the PC or click *Yes* on a UAC prompt from the phone, turn on **Control UAC prompts and the lock screen** on RomCon's Settings tab. It adds a small Windows service, and turning it off removes it again. With it on, a UAC prompt also pops up on the phone with *Yes* and *No* buttons, so you don't have to find them with the pointer: in the app if it's open, or as a notification if it isn't. Without it, you can lock the PC from the phone, but you unlock it at the PC.
 - **Administrator windows**, such as Task Manager and installers. To control these, turn on **Always run as administrator** on RomCon's Settings tab, or choose **Restart as administrator** in its tray menu for just this once.
 - **Some games** read the hardware directly and ignore RomCon's input.
 

@@ -456,7 +456,7 @@ private fun MediaSettings(vm: AppViewModel, s: AppSettings) {
 
     SwitchSetting(
         "Show on the lock screen",
-        "Play, pause, skip and volume while the PC plays something",
+        "Play, pause, skip and volume while the PC plays something. UAC prompts from the PC also show as notifications.",
         s.lockScreenMedia,
     ) { v -> vm.updateSettings { it.copy(lockScreenMedia = v) } }
     if (!s.lockScreenMedia) return
@@ -480,7 +480,7 @@ private fun MediaSettings(vm: AppViewModel, s: AppSettings) {
     }
 
     Section("In the background")
-    Help("RomCon stays connected to see what's playing, using very little battery. How long should it stay after you close the app?")
+    Help("RomCon stays connected to see what's playing and to bring UAC prompts, using very little battery. How long should it stay after you close the app?")
     Column(Modifier.selectableGroup()) {
         BackgroundLimit.CHOICES.forEach { minutes ->
             RadioSetting(BackgroundLimit.label(minutes), null, selected = s.backgroundMinutes == minutes) {

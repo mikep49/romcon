@@ -37,6 +37,12 @@ object MediaLink {
     /** True while the app is on screen. Kept in memory only: when the process has just started, the app isn't open. */
     @Volatile private var open = false
 
+    /** The fingerprint of the PC the app is connected to for control, if any. */
+    @Volatile var controlling: String? = null
+
+    /** True if the app is on screen and connected to the PC with this [fingerprint], so it shows UAC prompts itself. */
+    fun showsUacInApp(fingerprint: String): Boolean = open && controlling == fingerprint
+
     /** True if the setting is on, its time isn't up, and at least one paired PC could say what it's playing. */
     fun wanted(store: Store): Boolean {
         if (!store.loadSettings().lockScreenMedia || timeUp(store)) return false

@@ -30,6 +30,7 @@ import dev.romcon.net.MediaState
 import dev.romcon.net.Proto
 import dev.romcon.net.RemoteException
 import dev.romcon.net.RemoteSession
+import dev.romcon.net.UacPrompt
 import dev.romcon.net.isPrivateLanIp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +48,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Keeps a media link to a paired PC while the app isn't open, and shows media controls on the lock screen
  * whenever that PC is playing something. The link carries no pointer or keyboard input, and the PC accepts none on it.
+ * It also brings the PC's UAC prompts, shown as a notification whose Yes and No go back over the link.
  *
  * Android only lets an app stay connected in the background as a foreground service, which must show a
  * notification. While the PC is playing, that is the media notification. The rest of the time it's a silent one
@@ -62,6 +64,7 @@ class MediaLinkService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var store: Store
     private lateinit var controls: PcMediaControls
+    private lateinit var uac: UacNotifications
     private lateinit var notifications: NotificationManager
     private var loop: Job? = null
     private var clock: Job? = null
@@ -104,6 +107,8 @@ class MediaLinkService : Service() {
         notifications = getSystemService(NotificationManager::class.java)
         PcMediaControls.createChannels(this)
         controls = PcMediaControls(this) { command, value -> session?.mediaCommand(command, value) }
+        UacNotifications.createChannel(this)
+        uac = UacNotifications(this)
         ContextCompat.registerReceiver(this, screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkChanged)
     }
@@ -112,6 +117,10 @@ class MediaLinkService : Service() {
         when (val action = intent?.action) {
             null -> Unit
             ACTION_CLOCK -> MediaLink.clock.trySend(Unit)
+            UacNotifications.ACTION_YES, UacNotifications.ACTION_NO -> {
+                session?.answerUac(intent.getIntExtra(UacNotifications.EXTRA_ID, 0), action == UacNotifications.ACTION_YES)
+                uac.hide()
+            }
             PcMediaControls.ACTION_DISMISSED -> {
                 dismissed = true
                 render()
@@ -147,6 +156,7 @@ class MediaLinkService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkChanged)
         unregisterReceiver(screenOn)
         controls.release()
+        uac.hide()
         MediaLink.status.value = LinkStatus.Off
         super.onDestroy()
     }
@@ -286,6 +296,10 @@ class MediaLinkService : Service() {
                     main.post { if (session === s) onMedia(media, at) }
                 }
 
+                override fun onUac(prompt: UacPrompt?) {
+                    main.post { if (session === s) onUac(prompt, pc) }
+                }
+
                 override fun onArt(artId: Int, jpeg: ByteArray) {
                     val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
                     main.post { if (session === s && controls.setArt(artId, bitmap)) render() }
@@ -323,6 +337,7 @@ class MediaLinkService : Service() {
             session = null
             linked = null
             media = MediaState.NONE
+            uac.hide() // nobody to answer it now
             render()
         }
     }
@@ -333,6 +348,11 @@ class MediaLinkService : Service() {
         receivedAt = at
         if (!now.showing || (now.playing && !before.playing) || now.title != before.title) dismissed = false
         render()
+    }
+
+    /** Shows the PC's UAC prompt, unless the app is on screen and connected to that PC, where it shows as a dialog. */
+    private fun onUac(prompt: UacPrompt?, pc: SavedPc) {
+        if (prompt == null || MediaLink.showsUacInApp(pc.fingerprint)) uac.hide() else uac.show(prompt, pc.name)
     }
 
     // ---------- What the user sees ----------

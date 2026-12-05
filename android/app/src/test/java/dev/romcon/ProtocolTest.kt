@@ -4,6 +4,7 @@ import dev.romcon.net.Desktops
 import dev.romcon.net.FrameBuilder
 import dev.romcon.net.MediaState
 import dev.romcon.net.Proto
+import dev.romcon.net.UacPrompt
 import dev.romcon.net.readFrame
 import dev.romcon.net.sealDatagram
 import dev.romcon.net.verifyCode
@@ -110,6 +111,20 @@ class ProtocolTest {
         // A current desktop past the end, or no desktops at all, still gives something the trackpad can show.
         assertEquals(Desktops(2, 1), parse(2, 7))
         assertEquals(Desktops.SINGLE, parse(0, 0))
+    }
+
+    @Test
+    fun uacFrameParses() {
+        fun parse(id: Int, state: Int, text: String) =
+            UacPrompt.parse(readFrame(ByteArrayInputStream(FrameBuilder(Proto.UAC).u32(id).u8(state).str(text).build()))!!)
+        val text = "Do you want to allow this app to make changes to your device?\nRegistry Editor"
+        val prompt = parse(7, Proto.UAC_ASK, text)
+        assertEquals(UacPrompt(7, Proto.UAC_ASK, text), prompt)
+        assertTrue(prompt!!.answerable)
+        assertTrue(parse(8, Proto.UAC_PASSWORD, "")!!.answerable)
+        assertFalse(parse(9, Proto.UAC_ELSEWHERE, "Turn on the helper")!!.answerable)
+        // State 0 means the prompt has gone.
+        assertNull(parse(0, Proto.UAC_NONE, ""))
     }
 
     @Test

@@ -58,6 +58,9 @@ class RemoteSession private constructor(private val socket: SSLSocket, private v
         /** The PC's virtual desktops changed: one was added or removed, or another is showing. */
         fun onDesktops(desktops: Desktops) {}
 
+        /** A UAC prompt opened on the PC, changed, or went away ([prompt] null). */
+        fun onUac(prompt: UacPrompt?) {}
+
         /** On a media link: what's playing on the PC changed. */
         fun onMedia(media: MediaState) {}
 
@@ -291,6 +294,9 @@ class RemoteSession private constructor(private val socket: SSLSocket, private v
     /** Shows the PC's virtual desktop [index] (0 is the first). A PC from before desktop switching ignores it. */
     fun switchDesktop(index: Int) = raw(FrameBuilder(Proto.SWITCH_DESKTOP).u8(index))
 
+    /** Presses Yes ([allow]) or No on the UAC prompt the PC sent as [id]. A PC from before UAC prompts ignores it. */
+    fun answerUac(id: Int, allow: Boolean) = raw(FrameBuilder(Proto.UAC_ANSWER).u32(id).u8(if (allow) 1 else 0))
+
     /** One of [Proto.MEDIA_PLAY] and its neighbours. The PC only carries these out on a media link. */
     fun mediaCommand(command: Int, value: Int = 0) = raw(FrameBuilder(Proto.MEDIA_COMMAND).u8(command).u32(value))
 
@@ -516,6 +522,7 @@ class RemoteSession private constructor(private val socket: SSLSocket, private v
                         refreshUdp()
                     }
                     Proto.DESKTOPS -> listener?.onDesktops(Desktops.parse(frame))
+                    Proto.UAC -> listener?.onUac(UacPrompt.parse(frame))
                     Proto.MEDIA -> listener?.onMedia(MediaState.parse(frame))
                     Proto.MEDIA_ART -> collectArt(frame)
                 }

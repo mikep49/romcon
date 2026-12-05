@@ -31,6 +31,7 @@ object Proto {
     const val CHAR_WITH_MODS = 0x22
     const val COMMAND = 0x30
     const val SWITCH_DESKTOP = 0x31
+    const val UAC_ANSWER = 0x32
     const val MEDIA_COMMAND = 0x40
 
     // PC -> phone
@@ -43,6 +44,7 @@ object Proto {
     const val MEDIA = 0x87
     const val MEDIA_ART = 0x88
     const val DESKTOPS = 0x89
+    const val UAC = 0x8A
 
     // A datagram is [u32 channel id][u64 counter][AES-256-GCM ciphertext][16-byte tag].
     const val UDP_KEY_SIZE = 32
@@ -75,6 +77,12 @@ object Proto {
     const val MOD_WIN = 8
 
     const val CMD_LOCK = 1
+
+    // UAC frame states.
+    const val UAC_NONE = 0
+    const val UAC_ASK = 1
+    const val UAC_PASSWORD = 2
+    const val UAC_ELSEWHERE = 3
 
     const val MEDIA_NONE = 0
     const val MEDIA_PLAYING = 1
@@ -229,6 +237,25 @@ data class Desktops(val count: Int = 1, val current: Int = 0) {
         fun parse(f: Frame): Desktops {
             val count = f.u8().coerceAtLeast(1)
             return Desktops(count, f.u8().coerceAtMost(count - 1))
+        }
+    }
+}
+
+/**
+ * A UAC prompt open on the PC, from a UAC frame. [text] is what the prompt says, one line each, or for
+ * [Proto.UAC_ELSEWHERE] why the phone can't answer it. Answers quote [id], so one can't land on a later prompt.
+ */
+data class UacPrompt(val id: Int, val state: Int, val text: String) {
+    /** The phone can press Yes or No (after typing a password, for [Proto.UAC_PASSWORD]). */
+    val answerable: Boolean get() = state == Proto.UAC_ASK || state == Proto.UAC_PASSWORD
+
+    companion object {
+        /** The prompt, or null once there's none. */
+        fun parse(f: Frame): UacPrompt? {
+            val id = f.u32()
+            val state = f.u8()
+            val text = f.str()
+            return if (state == Proto.UAC_NONE) null else UacPrompt(id, state, text)
         }
     }
 }

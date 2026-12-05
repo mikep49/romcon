@@ -141,6 +141,9 @@ namespace RomCon
         readonly InputInjector injector;
         readonly MediaWatcher media;
         readonly VirtualDesktops desktops;
+        readonly UacWatcher uac;
+        readonly object uacSend = new object();
+        readonly object uacWatch = new object();
         readonly List<ClientSession> sessions = new List<ClientSession>();
         readonly List<ClientSession> mediaLinks = new List<ClientSession>();
         readonly HashSet<string> mediaAnnounced = new HashSet<string>();
@@ -162,7 +165,7 @@ namespace RomCon
         public event Action Changed;
         public event Action<ClientSession> Connected;
 
-        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media)
+        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media, UacWatcher uac)
         {
             this.config = config;
             this.certificate = certificate;
@@ -174,6 +177,8 @@ namespace RomCon
             media.Changed += PushMedia;
             desktops = new VirtualDesktops(injector);
             desktops.Changed += PushDesktops;
+            this.uac = uac;
+            uac.Changed += PushUac;
         }
 
         public int Port => config.Port;
@@ -192,6 +197,7 @@ namespace RomCon
                 }
                 Log.Info(value ? "Remote control paused." : "Remote control resumed.");
                 PushMedia();
+                PushUac();
                 Changed?.Invoke();
             }
         }
@@ -418,6 +424,8 @@ namespace RomCon
                             desktops.Watching = true;
                         }
                         SendDesktops(session, desktops.Current);
+                        WatchUac();
+                        lock (uacSend) SendUac(session, UacNow);
                         Log.Info(deviceName + " connected from " + address + ".");
                         Connected?.Invoke(session);
                         tcp.ReceiveTimeout = IdleTimeoutMs;
@@ -454,6 +462,7 @@ namespace RomCon
                 if (session != null && session.MediaOnly)
                 {
                     lock (mediaLinks) mediaLinks.Remove(session);
+                    WatchUac();
                     media.RemoveWatcher();
                     Changed?.Invoke();
                 }
@@ -471,6 +480,7 @@ namespace RomCon
                         sessions.Remove(session);
                         desktops.Watching = sessions.Count > 0;
                     }
+                    WatchUac();
                     Log.Info(session.DeviceName + " disconnected.");
                     Changed?.Invoke();
                 }
@@ -493,11 +503,18 @@ namespace RomCon
             }
             if (s.MediaOnly)
             {
-                // Nothing else is accepted on a media link, so a phone in a pocket can never move the pointer or type.
-                if (f.Type == Proto.MediaCommand && !paused)
+                // Nothing else is accepted on a media link, so a phone in a pocket can never move the pointer or type. A UAC
+                // answer comes from a button on the phone's notification, which only says yes once the phone is unlocked.
+                if (paused) return;
+                if (f.Type == Proto.MediaCommand)
                 {
                     byte command = f.U8();
                     media.Command(command, unchecked((int)f.U32()));
+                }
+                else if (f.Type == Proto.UacAnswer)
+                {
+                    uint id = f.U32();
+                    uac.Answer(id, f.U8() != 0, s.DeviceName);
                 }
                 return;
             }
@@ -551,6 +568,12 @@ namespace RomCon
                 case Proto.SwitchDesktop:
                     desktops.SwitchTo(f.U8());
                     break;
+                case Proto.UacAnswer:
+                    {
+                        uint id = f.U32();
+                        uac.Answer(id, f.U8() != 0, s.DeviceName);
+                        break;
+                    }
                 // Unknown types are ignored so newer phones can talk to older PCs.
             }
         }
@@ -572,6 +595,39 @@ namespace RomCon
         static void SendDesktops(ClientSession s, DesktopState d)
         {
             s.Send(new FrameBuilder(Proto.Desktops).U8(d.Count).U8(d.Current).Build());
+        }
+
+        // ---------- UAC prompts ----------
+
+        /// <summary>The prompt phones should show: none while remote control is paused, since they couldn't answer it.</summary>
+        UacPrompt UacNow => paused ? null : uac.Current;
+
+        /// <summary>Watches for prompts while any phone is connected, the app open or only its background media link.</summary>
+        void WatchUac()
+        {
+            // One at a time, so a phone leaving can't turn the watch off just after another arrived.
+            lock (uacWatch)
+            {
+                bool any;
+                lock (sessions) any = sessions.Count > 0;
+                if (!any) lock (mediaLinks) any = mediaLinks.Count > 0;
+                uac.Watching = any;
+            }
+        }
+
+        void PushUac()
+        {
+            lock (uacSend)
+            {
+                UacPrompt now = UacNow;
+                // Media links too, so a phone with RomCon closed can show the prompt as a notification.
+                foreach (var s in Sessions.Concat(MediaLinks)) SendUac(s, now);
+            }
+        }
+
+        static void SendUac(ClientSession s, UacPrompt p)
+        {
+            s.Send(new FrameBuilder(Proto.Uac).U32(p?.Id ?? 0).U8(p?.State ?? Proto.UacNone).Str(p?.Text ?? "").Build());
         }
 
         // ---------- Media links ----------
@@ -607,6 +663,8 @@ namespace RomCon
             lock (mediaAnnounced) first = mediaAnnounced.Add(s.DeviceId);
             if (first) Log.Info(s.DeviceName + " is ready to show this PC's media controls.");
             lock (mediaSend) SendMedia(s, MediaNow);
+            WatchUac();
+            lock (uacSend) SendUac(s, UacNow);
         }
 
         void PushMedia()

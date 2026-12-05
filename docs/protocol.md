@@ -64,6 +64,7 @@ Phone to PC:
 | `0x22` | CHAR_WITH_MODS | `u8 mods`, `u16 utf16char`: the PC finds the key for the character on its current layout and taps it with the modifiers |
 | `0x30` | COMMAND | `u8 command` (1 = lock the workstation) |
 | `0x31` | SWITCH_DESKTOP | `u8 index`: show that virtual desktop, 0 being the first |
+| `0x32` | UAC_ANSWER | `u32 id`, `u8 allow` (1 Yes, 0 No): see *UAC prompts* |
 | `0x40` | MEDIA_COMMAND | `u8 command`, `u32 value`: see *Media link* |
 
 `mods` bits: 1 Ctrl, 2 Alt, 4 Shift, 8 Win.
@@ -79,6 +80,7 @@ PC to phone:
 | `0x87` | MEDIA | What's playing: see *Media link* |
 | `0x88` | MEDIA_ART | A piece of the artwork: see *Media link* |
 | `0x89` | DESKTOPS | `u8 count`, `u8 current` (0 is the first). The PC's virtual desktops, sent after STATUS and whenever one is added, removed or shown. A PC that predates it never sends it, and the phone takes that as one desktop. |
+| `0x8A` | UAC | `u32 id`, `u8 state`, `str text`: see *UAC prompts* |
 
 Receivers ignore frame types they don't know, so either side can add messages without breaking the other.
 
@@ -86,11 +88,28 @@ The PC reads its desktops from where Explorer keeps them in the registry and swi
 
 The PC tracks buttons and keys each phone holds down (MOUSE_BUTTON, KEY down/up) and releases them when the connection ends.
 
+## UAC prompts
+
+While a phone is connected, the PC watches for UAC prompts (a `consent.exe` in the signed-in user's session). It sends UAC to every control connection after DESKTOPS, and to every media link after its first MEDIA, then again whenever a prompt opens, changes or closes. The phone shows the prompt as a dialog while the app is open and connected to that PC, and otherwise as a notification from its media link:
+
+| State | | `text` |
+| --- | --- | --- |
+| 0 | No prompt (any shown can go) | empty |
+| 1 | A prompt the phone can answer Yes or No | what the prompt says, one line each |
+| 2 | Like 1, but the prompt wants a password, typed with TEXT and KEY | what the prompt says |
+| 3 | A prompt the phone can't answer | why, for the phone to show |
+
+Each prompt the PC shows gets a new `id`. UAC_ANSWER quotes it, and the PC ignores an answer whose `id` isn't the prompt it's showing, so a late answer can't land on a later prompt. The PC doesn't reply; the prompt closing arrives as UAC with state 0. If it couldn't press the button, it sends the prompt again under a new `id` with state 3. Nothing is shown (state 0) while remote control is paused.
+
+A media link stays up all day, so the PC doesn't list processes twice a second just in case. It does that only while the secure desktop has the input (which RomCon notices cheaply: it can't open the input desktop then), while a prompt is up, and otherwise every 2 seconds, for PCs set to show prompts on the normal desktop.
+
+Only the helper behind *Control UAC prompts and the lock screen* can read the prompt and press its buttons, since it runs as SYSTEM and the prompt is on the secure desktop. For each question, the helper starts a short-lived copy of RomCon (`--uac-probe`) on that desktop, which finds the prompt through UI Automation. Yes and No are the two buttons in the prompt's bottom row, Yes first in reading order. They're found by position rather than by name, because the names depend on the language. Without the helper, the PC sends state 3.
+
 ## Media link
 
 A second kind of connection, which the phone keeps open in the background to show the PC's media controls on its lock screen. It's the same TLS connection and sign-in, with `role` 1 in HELLO. The phone only opens one to a PC whose WELCOME had the media feature bit.
 
-On a media link the PC accepts PING and MEDIA_COMMAND and ignores everything else, so the link can't move the pointer or type. It doesn't count as a connected phone on the PC, and the PC doesn't drop it for being silent: a sleeping phone stops pinging, and TCP keep-alive (every 5 minutes) finds dead links instead. A phone has one media link per PC; a new one replaces the old.
+On a media link the PC accepts PING, MEDIA_COMMAND and UAC_ANSWER and ignores everything else, so the link can't move the pointer or type. UAC_ANSWER comes from the buttons on the phone's notification, and the phone only sends Yes once it's unlocked. It doesn't count as a connected phone on the PC, and the PC doesn't drop it for being silent: a sleeping phone stops pinging, and TCP keep-alive (every 5 minutes) finds dead links instead. A phone has one media link per PC; a new one replaces the old.
 
 The PC sends MEDIA right after WELCOME and again whenever something in it changes:
 
