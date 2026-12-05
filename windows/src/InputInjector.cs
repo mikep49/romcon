@@ -171,7 +171,23 @@ namespace RomCon
                 inputs[i * 2] = KeyInput(vk, true);
                 inputs[i * 2 + 1] = KeyInput(vk, false);
             }
-            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == inputs.Length;
+            return Inject(inputs, out _) == inputs.Length;
+        }
+
+        /// <summary>
+        /// Sends the input, or has RomCon's helper send it when Windows refuses it because a UAC prompt or the lock screen is
+        /// showing. Returns how many were sent, and Windows' error if none were.
+        /// </summary>
+        static uint Inject(INPUT[] inputs, out int error)
+        {
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            error = sent == 0 ? Marshal.GetLastWin32Error() : 0;
+            if (sent == 0)
+            {
+                uint viaHelper = SecureInput.Send(inputs);
+                if (viaHelper > 0) return viaHelper;
+            }
+            return sent;
         }
 
         static List<ushort> ModifierKeys(int mods)
@@ -186,13 +202,12 @@ namespace RomCon
 
         void Send(params INPUT[] inputs)
         {
-            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            uint sent = Inject(inputs, out int err);
             if (sent != inputs.Length && failuresLogged < 5)
             {
                 failuresLogged++;
-                int err = Marshal.GetLastWin32Error();
-                Log.Info("Windows blocked input (error " + err + "). This happens on the lock screen, in UAC prompts, " +
-                         "and in apps running as administrator unless RomCon also runs as administrator.");
+                Log.Info("Windows blocked input (error " + err + "). This happens on the lock screen and in UAC prompts, unless " +
+                         "\"Control UAC prompts and the lock screen\" is on, and in apps running as administrator unless RomCon also runs as administrator.");
             }
         }
 

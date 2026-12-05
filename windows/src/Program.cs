@@ -26,6 +26,8 @@ namespace RomCon
         public bool Minimized;
         public bool DryRun;
         public bool Restarted;
+        /// <summary>Install the helper for UAC prompts and the lock screen once running as administrator.</summary>
+        public bool InstallHelper;
         public string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RomCon");
         public int? Port;
         bool dataDirGiven;
@@ -40,6 +42,7 @@ namespace RomCon
                     case "--minimized": o.Minimized = true; break;
                     case "--dry-run": o.DryRun = true; break;
                     case "--restarted": o.Restarted = true; break;
+                    case "--install-helper": o.InstallHelper = true; break;
                     case "--data-dir":
                         if (i + 1 < args.Length)
                         {
@@ -54,10 +57,11 @@ namespace RomCon
         }
 
         /// <summary>The command line for this RomCon restarting itself.</summary>
-        public string RestartArgs(bool minimized)
+        public string RestartArgs(bool minimized, bool installHelper = false)
         {
             var args = new List<string> { "--restarted" };
             if (minimized) args.Add("--minimized");
+            if (installHelper) args.Add("--install-helper");
             if (DryRun) args.Add("--dry-run");
             // Left out unless given: the default is the user's own folder, which is where it should stay.
             if (dataDirGiven) args.Add("--data-dir " + Quote(DataDir));
@@ -78,6 +82,14 @@ namespace RomCon
         [STAThread]
         static int Main(string[] args)
         {
+            // The service and its helper (see SecureDesktop) are this same exe.
+            switch (args.Length > 0 ? args[0] : null)
+            {
+                case "--service": return HelperService.Run();
+                case "--input-helper": return InputHelper.Run();
+                case "--remove-helper": return SecureDesktop.RemoveCommand();
+            }
+
             var options = Options.Parse(args);
             // One instance per data folder; a second launch just brings the first one's window up.
             string key = StableHash(options.DataDir.ToLowerInvariant());

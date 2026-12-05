@@ -67,7 +67,11 @@ namespace RomCon
         readonly TextBlock adminNote = new TextBlock("Needed to control apps that run as administrator, like Task Manager. Windows asks for permission " +
                                                      "when you open RomCon, but not when it starts with Windows.", Ui.Small, Tone.Muted, true);
         readonly FlatButton adminButton = new FlatButton { Text = "Restart as administrator" };
-        Rectangle optionsDivider;
+        // No note under it: the window is already as tall as many screens allow. Turning it on explains it.
+        const string HelperText = "Control UAC prompts and the lock screen";
+        readonly ToggleRow helperToggle = new ToggleRow(HelperText);
+        Rectangle optionsDivider, helperDivider;
+        bool helperBusy;
         readonly TextBlock updatesHeading = new TextBlock("Updates", Ui.Strong);
         readonly TextBlock updateStatus = new TextBlock("", Ui.Small, Tone.Muted, true);
         readonly FlatButton updateButton = new FlatButton { Kind = ButtonKind.Primary };
@@ -267,16 +271,19 @@ namespace RomCon
                     RefreshAll();
                     return;
                 }
-                try
+                MoveStartup();
+                if (!config.AlwaysAdmin && SecureDesktop.Installed)
                 {
-                    if (app.StartWithWindows) app.StartWithWindows = true; // moves it to the scheduled task or back to the Run key
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, "Couldn't change the startup setting: " + ex.Message, "RomCon");
+                    MessageBox.Show(this, "Phones can control UAC prompts and the lock screen only while RomCon runs as administrator. " +
+                                          "To remove that service, turn off \"Control UAC prompts and the lock screen\".", "RomCon");
                 }
             };
             adminButton.Click += (s, e) => app.RestartElevated();
+            helperToggle.CheckedChanged += (s, e) =>
+            {
+                if (refreshing || helperBusy) return;
+                if (helperToggle.Checked) TurnOnHelper(); else ChangeHelper(false);
+            };
             checkButton.Click += (s, e) => updater.Check(false);
             updateButton.Click += (s, e) => app.InstallUpdate();
 
@@ -293,6 +300,7 @@ namespace RomCon
             settings.Controls.AddRange(themeTiles);
             settings.Controls.AddRange(new Control[] { optionsHeading, startupToggle, notifyToggle, adminToggle, adminNote });
             if (!elevated) settings.Controls.Add(adminButton);
+            settings.Controls.Add(helperToggle);
             settings.Controls.AddRange(new Control[] { updatesHeading, updateStatus, updateButton, checkButton });
             settings.Controls.AddRange(new Control[] { activityHeading, logBox });
             settings.Paint += (s, e) =>
@@ -300,6 +308,7 @@ namespace RomCon
                 using (var brush = new SolidBrush(Theme.Current.Line))
                 {
                     e.Graphics.FillRectangle(brush, optionsDivider);
+                    e.Graphics.FillRectangle(brush, helperDivider);
                     e.Graphics.FillRectangle(brush, updatesDivider);
                 }
             };
@@ -310,6 +319,76 @@ namespace RomCon
         void SaveSettings()
         {
             try { config.SaveSettings(); } catch (Exception ex) { Log.Info("Couldn't save settings: " + ex.Message); }
+        }
+
+        /// <summary>After "always run as administrator" changed: starting with Windows moves to the scheduled task or back to the Run key.</summary>
+        void MoveStartup()
+        {
+            try
+            {
+                if (app.StartWithWindows) app.StartWithWindows = true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't change the startup setting: " + ex.Message, "RomCon");
+            }
+        }
+
+        void TurnOnHelper()
+        {
+            var answer = MessageBox.Show(this,
+                "Let paired phones control UAC prompts and the lock screen?\n\n" +
+                "RomCon will add a small Windows service. With it, any phone paired with this PC can say Yes to Windows' permission " +
+                "prompts and unlock the PC by typing its PIN or password. Turn this off again to remove the service." +
+                (config.AlwaysAdmin && elevated ? "" :
+                 "\n\nThis also turns on \"Always run as administrator\"" + (elevated ? "." : ", so Windows asks for permission now.")),
+                "RomCon", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (answer != DialogResult.OK)
+            {
+                RefreshAll();
+                return;
+            }
+
+            bool wasAdmin = config.AlwaysAdmin;
+            config.AlwaysAdmin = true;
+            SaveSettings();
+            if (!elevated)
+            {
+                // The new RomCon installs it, so Windows only asks once.
+                if (app.RestartElevated(true)) return;
+                config.AlwaysAdmin = wasAdmin; // Windows didn't give the rights
+                SaveSettings();
+                RefreshAll();
+                return;
+            }
+            if (!wasAdmin) MoveStartup();
+            InstallHelper();
+        }
+
+        /// <summary>Installs the helper for UAC prompts and the lock screen. RomCon must be running as administrator.</summary>
+        public void InstallHelper()
+        {
+            ChangeHelper(true);
+        }
+
+        void ChangeHelper(bool install)
+        {
+            helperBusy = true;
+            helperToggle.Enabled = false;
+            helperToggle.Checked = install;
+            helperToggle.Text = install ? "Adding the service…" : "Removing the service…";
+            app.ChangeHelper(install, error =>
+            {
+                helperBusy = false;
+                helperToggle.Enabled = true;
+                helperToggle.Text = HelperText;
+                RefreshAll();
+                if (!string.IsNullOrEmpty(error))
+                {
+                    MessageBox.Show(this, "RomCon couldn't " + (install ? "add" : "remove") + " its service for UAC prompts and the lock screen.\n\n" + error,
+                                    "RomCon", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            });
         }
 
         // ---- Theme ----
@@ -461,7 +540,9 @@ namespace RomCon
                 adminButton.SetBounds(x, adminNote.Bottom + S(12), adminButton.FitWidth(), S(34));
                 y = adminButton.Bottom;
             }
-            int leftNeeds = y + padY;
+            helperDivider = new Rectangle(x, y + S(elevated ? 8 : 12), w, S(1));
+            helperToggle.SetBounds(x, helperDivider.Bottom + S(8), w, S(40));
+            int leftNeeds = helperToggle.Bottom + padY;
 
             // Updates, above the activity
             x = right.Left + padX;
@@ -534,6 +615,7 @@ namespace RomCon
                 RefreshDevices(sessions);
                 notifyToggle.Checked = config.NotifyOnConnect;
                 adminToggle.Checked = config.AlwaysAdmin;
+                if (!helperBusy) helperToggle.Checked = SecureDesktop.Installed;
                 try { startupToggle.Checked = app.StartWithWindows; } catch { }
             }
             finally
