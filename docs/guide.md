@@ -73,6 +73,15 @@ Everything the [README](../README.md) leaves out.
 
 Both apps offer System default, Light, Dark and OLED black. On the PC, the theme is on the **Settings** tab.
 
+### Settings for each PC
+
+With more than one PC, the phone can use the same settings for all of them (the default) or different settings for each. Choose under Settings, Your PCs.
+
+- With different settings, each PC has its own bottom bar and its own Mouse, Keyboard, Connection and General settings. The theme, haptics and media controls stay the same for every PC.
+- Your shortcuts are shared too: make one once, then add it to the bar of each PC that should have it.
+- The top of Settings says which PC's settings you're changing: the connected PC's, or else the last one you used. Tap it to pick another.
+- A PC starts with the settings all PCs shared until you change something for it. Going back to the same settings for every PC brings back the shared ones, and each PC keeps its own for if you switch again.
+
 ## Managing phones
 
 - **Pair another phone**: click **Pair a new phone** in the PC window or the tray menu. Pairing stays open for 3 minutes.

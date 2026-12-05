@@ -54,7 +54,18 @@ import kotlin.coroutines.resume
 enum class Screen { HOME, CONTROL, SETTINGS }
 
 /** A page inside Settings; the settings list itself is shown when none is open. */
-enum class SettingsPage { APPEARANCE, MOUSE, KEYBOARD, HAPTICS, BOTTOM_BAR, SHORTCUT, MEDIA, CONNECTION, GENERAL }
+enum class SettingsPage(val perPc: Boolean = false) {
+    APPEARANCE,
+    MOUSE(perPc = true),
+    KEYBOARD(perPc = true),
+    HAPTICS,
+    BOTTOM_BAR(perPc = true),
+    SHORTCUT,
+    MEDIA,
+    CONNECTION(perPc = true),
+    GENERAL(perPc = true),
+    PCS,
+}
 
 /** A custom shortcut being made or changed in Settings; [original] is the saved one, or null for a new one. */
 data class ShortcutDraft(val shortcut: CustomShortcut, val original: CustomShortcut?) {
@@ -121,7 +132,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
 
-    private val _settings = MutableStateFlow(store.loadSettings())
+    /** The settings all PCs share, along with the ones that are always the same for every PC. */
+    private var shared = store.loadSettings()
+
+    /** The settings of PCs that have their own, by PC id, as far as they've been loaded. */
+    private val pcSettings = mutableMapOf<String, AppSettings>()
+
+    /**
+     * When each PC has its own settings, the PC whose settings [settings] holds: the one connected to,
+     * or the one picked in Settings.
+     */
+    var settingsPcId by mutableStateOf(_pcs.value.firstOrNull()?.id)
+        private set
+
+    /** The settings in use: the shared ones, or those of the PC [settingsPcId] when each PC has its own. */
+    private val _settings = MutableStateFlow(settingsFor(settingsPcId))
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private val _conn = MutableStateFlow<ConnState>(ConnState.Idle)
@@ -176,6 +201,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         settingsPage = null
         shortcutDraft = null
         confirmDiscard = false
+        // Settings open on the connected PC's, or else on the ones last looked at, or the most recently used PC's.
+        showSettingsOf(connectedPcId ?: settingsPcId?.takeIf { id -> _pcs.value.any { it.id == id } } ?: _pcs.value.firstOrNull()?.id)
         screen = Screen.SETTINGS
     }
 
@@ -188,7 +215,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Screen.SETTINGS -> when {
                 settingsPage == SettingsPage.SHORTCUT -> if (shortcutDraft?.changed == true) confirmDiscard = true else closeShortcutEditor()
                 settingsPage != null -> settingsPage = null
-                else -> screen = screenBeforeSettings
+                else -> {
+                    // Another PC's settings may have been open; the control screen uses the connected one's.
+                    connectedPcId?.let(::showSettingsOf)
+                    screen = screenBeforeSettings
+                }
             }
             Screen.CONTROL -> disconnect()
             Screen.HOME -> Unit
@@ -239,6 +270,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun forget(pc: SavedPc) {
         _pcs.update { list -> list.filterNot { it.id == pc.id } }
         store.savePcs(_pcs.value)
+        pcSettings.remove(pc.id)
+        store.deletePcSettings(pc.id)
+        showSettingsOf(if (settingsPcId == pc.id) _pcs.value.firstOrNull()?.id else settingsPcId)
         MediaLink.sync(getApplication())
     }
 
@@ -319,6 +353,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 connectJob?.cancel()
                 closeSession()
                 latches.clear()
+                showSettingsOf(pc.id)
                 screen = Screen.CONTROL
                 connectJob = viewModelScope.launch { connectionLoop(pc, s) }
             } catch (e: RemoteException) {
@@ -345,6 +380,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         connectJob?.cancel()
         closeSession()
         latches.clear()
+        showSettingsOf(pc.id)
         screen = Screen.CONTROL
         connectJob = viewModelScope.launch { connectionLoop(pc, null) }
     }
@@ -396,7 +432,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             attempt = 0
             lastError = null
             _conn.value = ConnState.Connected(pc, pcPaused = false)
-            val error = awaitClose(s)
+            val error = awaitClose(s, pc)
             if (session === s) session = null
             altHeld = false
             stopShortcut()
@@ -406,8 +442,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun awaitClose(s: RemoteSession): RemoteException = suspendCancellableCoroutine { cont ->
-        s.preferUdp = _settings.value.transport == Transport.UDP
+    private suspend fun awaitClose(s: RemoteSession, pc: SavedPc): RemoteException = suspendCancellableCoroutine { cont ->
+        s.preferUdp = settingsFor(pc.id).transport == Transport.UDP
         s.start(object : RemoteSession.Listener {
             override fun onStatus(pcPaused: Boolean) {
                 _conn.update { if (it is ConnState.Connected) it.copy(pcPaused = pcPaused) else it }
@@ -486,15 +522,75 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Settings ----------
 
+    /** Changes the settings in use: those of the PC whose settings are open when each PC has its own, or else the shared ones. */
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val before = _settings.value
-        _settings.update(transform)
-        store.saveSettings(_settings.value)
-        if (before.lockScreenMedia != _settings.value.lockScreenMedia || before.volumeKeys != _settings.value.volumeKeys) {
+        // Whether each PC has its own settings is changed with setPerPc, never here.
+        val after = transform(before).copy(perPc = shared.perPc)
+        val pcId = ownSettingsPcId()
+        if (pcId != null) {
+            // That PC's own settings change; the ones every PC shares still change for all of them.
+            shared = after.withPcPart(shared)
+            pcSettings[pcId] = after
+            store.savePcSettings(pcId, after)
+        } else {
+            shared = after
+        }
+        store.saveSettings(shared)
+        refreshSettings()
+        if (before.lockScreenMedia != after.lockScreenMedia || before.volumeKeys != after.volumeKeys) {
             MediaLink.sync(getApplication())
         }
-        if (!_settings.value.typingPreview) typed = TypedLine.EMPTY
-        val udp = _settings.value.transport == Transport.UDP
+        applyToSession()
+    }
+
+    /**
+     * Switches between all PCs sharing the same settings and each PC keeping its own. A PC starts from the shared
+     * settings the first time it gets its own, and keeps its own while they're shared, for when they're split again.
+     */
+    fun setPerPc(on: Boolean) {
+        if (shared.perPc == on) return
+        shared = shared.copy(perPc = on)
+        store.saveSettings(shared)
+        refreshSettings()
+        applyToSession()
+    }
+
+    /** Shows (and lets Settings change) the settings of the PC [pcId], when each PC has its own. */
+    fun showSettingsOf(pcId: String?) {
+        settingsPcId = pcId
+        refreshSettings()
+    }
+
+    /** The PC the control screen is for, while connected or trying to be. */
+    private val connectedPcId: String?
+        get() = when (val c = _conn.value) {
+            is ConnState.Connected -> c.pc.id
+            is ConnState.Connecting -> c.pc.id
+            is ConnState.Failed -> c.pc.id
+            ConnState.Idle -> null
+        }
+
+    /** The PC whose own settings Settings changes, or null when the shared ones are changed. */
+    private fun ownSettingsPcId(): String? = settingsPcId?.takeIf { id -> shared.perPc && _pcs.value.any { it.id == id } }
+
+    /** The settings the PC [pcId] uses. */
+    private fun settingsFor(pcId: String?): AppSettings {
+        if (pcId == null || !shared.perPc || _pcs.value.none { it.id == pcId }) return shared
+        val own = pcSettings[pcId] ?: store.loadPcSettings(pcId, shared)?.also { pcSettings[pcId] = it }
+        // Until it's changed, a PC uses the shared settings.
+        return own?.let(shared::withPcPart) ?: shared
+    }
+
+    private fun refreshSettings() {
+        _settings.value = settingsFor(settingsPcId)
+    }
+
+    /** Brings the connection in line with the connected PC's settings. */
+    private fun applyToSession() {
+        val live = settingsFor(connectedPcId)
+        if (!live.typingPreview) typed = TypedLine.EMPTY
+        val udp = live.transport == Transport.UDP
         session?.let { if (it.preferUdp != udp) it.preferUdp = udp }
     }
 
@@ -549,11 +645,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteDraft() {
         val id = shortcutDraft?.shortcut?.id ?: return
-        updateSettings { s ->
-            // The bar always keeps a button, so taking off its last one brings back the default.
-            val bar = s.bottomBar.filterNot { it == BarItem.Custom(id) }.ifEmpty { BarItem.DEFAULT }
-            s.copy(shortcuts = s.shortcuts.filterNot { it.id == id }, bottomBar = bar)
+        // Every PC shares the shortcuts, so it comes off every bar it's on.
+        // The bar always keeps a button, so taking off its last one brings back the default.
+        fun AppSettings.without() = copy(bottomBar = bottomBar.filterNot { it == BarItem.Custom(id) }.ifEmpty { BarItem.DEFAULT })
+        pcSettings.keys.toList().forEach { pcId ->
+            val s = pcSettings.getValue(pcId).without()
+            pcSettings[pcId] = s
+            store.savePcSettings(pcId, s)
         }
+        // PCs whose settings aren't loaded yet drop it as they load, since it's no longer among the shortcuts.
+        shared = shared.without().copy(shortcuts = shared.shortcuts.filterNot { it.id == id })
+        store.saveSettings(shared)
+        refreshSettings()
         closeShortcutEditor()
     }
 
