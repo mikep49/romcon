@@ -77,6 +77,7 @@ import dev.romcon.SettingsPage
 import dev.romcon.data.AppSettings
 import dev.romcon.data.BarButton
 import dev.romcon.data.BarItem
+import dev.romcon.data.SideSwipe
 import dev.romcon.data.ThemeMode
 import dev.romcon.data.Transport
 import dev.romcon.input.Feel
@@ -278,6 +279,20 @@ private fun MouseSettings(vm: AppViewModel, s: AppSettings) {
             "Two fingers: scroll\n" +
             "Double-tap and drag: drag",
     )
+    SwitchSetting("Pinch to zoom", "Like Ctrl and the mouse wheel", s.pinchZoom) { v -> vm.updateSettings { it.copy(pinchZoom = v) } }
+    SwitchSetting("Three- and four-finger swipes", "Up for Task View, down for the desktop, sideways to switch", s.swipeGestures) { v ->
+        vm.updateSettings { it.copy(swipeGestures = v) }
+    }
+    if (s.swipeGestures) {
+        Column(Modifier.selectableGroup()) {
+            RadioSetting("Three fingers switch apps", "Four fingers switch desktops", selected = s.threeFingerSideways == SideSwipe.APPS) {
+                vm.updateSettings { it.copy(threeFingerSideways = SideSwipe.APPS) }
+            }
+            RadioSetting("Three fingers switch desktops", "Four fingers switch apps", selected = s.threeFingerSideways == SideSwipe.DESKTOPS) {
+                vm.updateSettings { it.copy(threeFingerSideways = SideSwipe.DESKTOPS) }
+            }
+        }
+    }
 }
 
 @Composable

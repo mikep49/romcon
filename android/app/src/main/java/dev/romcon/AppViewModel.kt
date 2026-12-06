@@ -819,6 +819,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Holds [vk] down or lets it go, for trackpad gestures that keep a key held: Alt while switching apps, Ctrl
+     * while zooming. Alt here takes over from [switchApp], so its timer can't let go of Alt in the middle of a swipe.
+     */
+    fun holdKey(vk: Int, down: Boolean) {
+        val s = session ?: return
+        if (vk == Vk.ALT) {
+            altTabJob?.cancel()
+            if (down && altHeld) return
+            altHeld = down
+        }
+        s.key(vk, if (down) Proto.KEY_DOWN else Proto.KEY_UP)
+        if (down) mirror { TypedLine.EMPTY }
+    }
+
+    /** A key tap from a trackpad gesture, such as Win+Tab. Unlike [shortcut], it leaves the modifier latches alone. */
+    fun gestureKey(vk: Int, mods: Int) {
+        val s = session ?: return
+        s.key(vk, Proto.KEY_TAP, mods)
+        mirror { TypedLine.EMPTY }
+    }
+
+    /**
+     * Shows the PC's virtual desktop [step] places along from the one showing (negative is to the left). Returns false,
+     * doing nothing, when there's no desktop there.
+     */
+    fun stepDesktop(step: Int): Boolean {
+        val desktops = (_conn.value as? ConnState.Connected)?.desktops ?: return false
+        val target = desktops.current + step
+        if (target !in 0 until desktops.count) return false
+        switchDesktop(target)
+        return true
+    }
+
     fun clearTyped() {
         typed = TypedLine.EMPTY
     }

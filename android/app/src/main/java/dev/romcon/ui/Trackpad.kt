@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -78,6 +79,16 @@ interface PointerActions {
     fun scroll(vertical: Int, horizontal: Int)
     fun button(button: Int, down: Boolean)
     fun click(button: Int)
+
+    /** Holds the key with Windows virtual-key code [vk] down, or lets it go. */
+    fun hold(vk: Int, down: Boolean)
+
+    /** Taps [vk] with the modifiers [mods] (see [Proto.MOD_CTRL]) held for it. */
+    fun shortcut(vk: Int, mods: Int)
+
+    /** Shows the virtual desktop [step] places along from the one showing. False when there's none there. */
+    fun desktop(step: Int): Boolean
+
     fun haptic(feel: Feel)
 }
 
@@ -103,6 +114,12 @@ private val AppSettings.padDirection: Float get() = if (naturalScroll) 1f else -
 private val AppSettings.barDirection: Float get() = if (scrollBarReversed) 1f else -1f
 
 private enum class Axis { FREE, VERTICAL, HORIZONTAL }
+
+/**
+ * What the fingers on the pad are doing, settled once they move. More fingers landing can turn pointing into
+ * scrolling or a swipe, and two fingers into a swipe until they've picked scrolling or zooming, but never back.
+ */
+private enum class PadMode { NONE, POINTER, TWO_FINGERS, SCROLL, ZOOM, SWIPE }
 
 /** Turns finger travel (in dp) into whole PC pixels and wheel units, carrying fractions over between events. */
 private class TrackpadMotion {
@@ -432,6 +449,8 @@ private suspend fun PointerInputScope.trackpadGestures(
 ) {
     val slop = viewConfiguration.touchSlop
     val doubleTapRadius = 48.dp.toPx()
+    // Below this, fingers are too close together for their spread to say anything about a pinch.
+    val minSpread = 4.dp.toPx()
     awaitEachGesture {
         val s = settings()
         val a = actions()
@@ -447,12 +466,32 @@ private suspend fun PointerInputScope.trackpadGestures(
         var travel = 0f
         var moving = false
         var dragging = false
-        var scrolling = false
+        var mode = PadMode.NONE
         var axis = Axis.FREE
         var scrollTotal = Offset.Zero
+        // What two fingers do before it's clear whether they scroll or zoom; whichever it turns out to be gets all of it.
+        var pendingPan = Offset.Zero
+        var pendingSpread = 0f
+        var pendingRatio = 1f
+        val zoom = PinchZoom(a)
+        var swipe: Swipe? = null
+        var swipeFingers = 0
         var lastTime = downTime
         var upTime = downTime
         val velocity = VelocityTracker()
+
+        fun scrollBy(dxDp: Float, dyDp: Float, t: Long) {
+            scrollTotal += Offset(dxDp, dyDp)
+            if (axis == Axis.FREE && scrollTotal.getDistance() > 12f) {
+                axis = when {
+                    abs(scrollTotal.y) > abs(scrollTotal.x) * 1.6f -> Axis.VERTICAL
+                    abs(scrollTotal.x) > abs(scrollTotal.y) * 1.6f -> Axis.HORIZONTAL
+                    else -> Axis.FREE
+                }
+            }
+            velocity.addPosition(t, scrollTotal)
+            motion.scroll(if (axis == Axis.VERTICAL) 0f else dxDp, if (axis == Axis.HORIZONTAL) 0f else dyDp, s.padDirection, s, a)
+        }
 
         try {
             while (true) {
@@ -473,42 +512,75 @@ private suspend fun PointerInputScope.trackpadGestures(
                 }
                 dx /= tracked.size
                 dy /= tracked.size
+                val spreadBefore = spread(tracked, previous = true)
+                val spreadAfter = spread(tracked, previous = false)
                 val t = tracked[0].uptimeMillis
                 val dt = t - lastTime
                 lastTime = t
 
                 if (!moving) {
-                    travel += hypot(dx, dy)
+                    // A pinch hardly moves the fingers' middle, so their spreading counts as moving too.
+                    travel += hypot(dx, dy) + abs(spreadAfter - spreadBefore)
                     if (travel <= slop) continue
                     moving = true
                 }
                 val dxDp = dx / density
                 val dyDp = dy / density
 
-                if ((pressed >= 2 || scrolling) && !dragging) {
-                    scrolling = true
-                    scrollTotal += Offset(dxDp, dyDp)
-                    if (axis == Axis.FREE && scrollTotal.getDistance() > 12f) {
-                        axis = when {
-                            abs(scrollTotal.y) > abs(scrollTotal.x) * 1.6f -> Axis.VERTICAL
-                            abs(scrollTotal.x) > abs(scrollTotal.y) * 1.6f -> Axis.HORIZONTAL
-                            else -> Axis.FREE
+                if (!dragging) {
+                    val undecided = mode == PadMode.NONE || mode == PadMode.POINTER || mode == PadMode.TWO_FINGERS
+                    val moreFingers = mode == PadMode.SWIPE && pressed > swipeFingers && swipe?.idle == true
+                    when {
+                        pressed >= 3 && s.swipeGestures && (undecided || moreFingers) -> {
+                            mode = PadMode.SWIPE
+                            swipeFingers = min(pressed, 4)
+                            swipe = Swipe(a, if (swipeFingers == 3) s.threeFingerSideways else s.threeFingerSideways.other)
+                        }
+                        pressed >= 2 && (mode == PadMode.NONE || mode == PadMode.POINTER) ->
+                            mode = if (s.pinchZoom) PadMode.TWO_FINGERS else PadMode.SCROLL
+                        mode == PadMode.NONE && maxPointers == 1 -> mode = PadMode.POINTER
+                    }
+                }
+
+                when (mode) {
+                    PadMode.POINTER -> {
+                        if (dragCandidate && !dragging) {
+                            // The button goes down as the drag starts, and is felt going down, like pressing a touchpad.
+                            a.button(Proto.BUTTON_LEFT, true)
+                            a.haptic(Feel.CLICK)
+                            dragging = true
+                        }
+                        motion.pointer(dxDp, dyDp, dt, s, a)
+                    }
+                    PadMode.TWO_FINGERS -> {
+                        pendingPan += Offset(dxDp, dyDp)
+                        if (spreadBefore > minSpread) {
+                            pendingSpread += (spreadAfter - spreadBefore) / density
+                            pendingRatio *= spreadAfter / spreadBefore
+                        }
+                        when (pinchOrScroll(pendingPan.getDistance(), pendingSpread)) {
+                            true -> {
+                                mode = PadMode.ZOOM
+                                zoom.start()
+                                zoom.zoom(pendingRatio)
+                            }
+                            false -> {
+                                mode = PadMode.SCROLL
+                                scrollBy(pendingPan.x, pendingPan.y, t)
+                            }
+                            null -> Unit
                         }
                     }
-                    velocity.addPosition(t, scrollTotal)
-                    motion.scroll(if (axis == Axis.VERTICAL) 0f else dxDp, if (axis == Axis.HORIZONTAL) 0f else dyDp, s.padDirection, s, a)
-                } else if (maxPointers == 1 || dragging) {
-                    if (dragCandidate && !dragging) {
-                        // The button goes down as the drag starts, and is felt going down, like pressing a touchpad.
-                        a.button(Proto.BUTTON_LEFT, true)
-                        a.haptic(Feel.CLICK)
-                        dragging = true
-                    }
-                    motion.pointer(dxDp, dyDp, dt, s, a)
+                    PadMode.SCROLL -> scrollBy(dxDp, dyDp, t)
+                    PadMode.ZOOM -> if (spreadBefore > minSpread) zoom.zoom(spreadAfter / spreadBefore)
+                    PadMode.SWIPE -> swipe?.move(dxDp, dyDp)
+                    PadMode.NONE -> Unit
                 }
             }
         } finally {
             if (dragging) a.button(Proto.BUTTON_LEFT, false)
+            zoom.end()
+            swipe?.end()
         }
 
         val quick = upTime - downTime < TAP_MAX_MS
@@ -534,7 +606,7 @@ private suspend fun PointerInputScope.trackpadGestures(
                     }
                 }
             }
-            scrolling && s.scrollMomentum -> {
+            mode == PadMode.SCROLL && s.scrollMomentum -> {
                 val v = velocity.calculateVelocity()
                 var vx = if (axis == Axis.VERTICAL) 0f else v.x
                 var vy = if (axis == Axis.HORIZONTAL) 0f else v.y
@@ -550,6 +622,23 @@ private suspend fun PointerInputScope.trackpadGestures(
             }
         }
     }
+}
+
+/** How far [fingers] are from their middle, on average, in pixels: before this event if [previous], otherwise after it. */
+private fun spread(fingers: List<PointerInputChange>, previous: Boolean): Float {
+    if (fingers.size < 2) return 0f
+    fun at(c: PointerInputChange) = if (previous) c.previousPosition else c.position
+    var cx = 0f
+    var cy = 0f
+    for (c in fingers) {
+        cx += at(c).x
+        cy += at(c).y
+    }
+    cx /= fingers.size
+    cy /= fingers.size
+    var sum = 0f
+    for (c in fingers) sum += hypot(at(c).x - cx, at(c).y - cy)
+    return sum / fingers.size
 }
 
 /** Keeps scrolling after the fingers lift, slowing down smoothly. Velocities are in dp per second. */
