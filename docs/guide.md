@@ -65,7 +65,7 @@ Everything the [README](../README.md) leaves out.
 - PCs on the same Wi-Fi show up automatically.
 - Over Tailscale (or any routed network), add the PC by its 100.x address or MagicDNS name.
 - If the phone is on the PC's Wi-Fi it uses the faster LAN path, and it follows the PC when the router gives it a new address.
-- Pointer movement and scrolling can go over UDP instead of TCP (Settings, Connection), which keeps the pointer smooth on weak Wi-Fi. Clicks, keys and text always use TCP. If UDP can't get through, the app carries on with TCP.
+- Pointer movement and scrolling go over UDP, which keeps the pointer smooth on weak Wi-Fi. Clicks, keys and text always use TCP. If UDP can't get through, the app carries on with TCP. To send everything over TCP, choose TCP in Settings, Connection.
 - Reconnects automatically. When the app goes to the background it stops controlling the PC, and the PC releases any held keys or buttons. Only the connection for the lock screen media controls stays.
 - A *Lock PC* button, off by default (Settings, General). Windows only lets you unlock at the PC itself.
 - *Pause remote control* on the PC, and a notification when a phone connects.
@@ -188,7 +188,7 @@ Tag a release `v<version>`, matching `versionName` in `android/app/build.gradle.
 | Port | Use |
 | --- | --- |
 | TCP 50505 | Control connection |
-| UDP 50505 | Pointer movement, when the phone is set to UDP |
+| UDP 50505 | Pointer movement (without it, the phone uses TCP) |
 | UDP 50506 | Discovery |
 
 If Windows has reserved 50505 (it lends ports above 49152 to Hyper-V, WSL and Docker), RomCon moves to 45505, 46505 or 47505 and saves that as `port=` in `settings.ini`. Paired phones find it there by themselves. The Linux app does the same if another program has the port.
