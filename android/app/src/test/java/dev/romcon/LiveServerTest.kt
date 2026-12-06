@@ -50,6 +50,32 @@ class LiveServerTest {
     }
 
     @Test
+    fun reconnectResumesTlsSessionAndStillChecksThePin() {
+        assumeTrue("set ROMCON_TEST_HOST to run", host != null)
+        val fingerprint = RemoteSession.open(host!!, port, null).use { it.fingerprint }
+        Thread.sleep(1100) // session times are whole seconds, so resumption only shows for an older session
+
+        RemoteSession.open(host, port, fingerprint).use {
+            assertTrue("second connection resumed the TLS session", it.resumed)
+            assertEquals(fingerprint, it.fingerprint)
+        }
+
+        // A resumed handshake skips the trust manager, so the pin is checked on the session itself.
+        try {
+            RemoteSession.open(host, port, "0".repeat(64)).close()
+            fail("wrong certificate accepted on a resumed session")
+        } catch (e: RemoteException) {
+            assertEquals(FailKind.IDENTITY_CHANGED, e.kind)
+        }
+
+        // That refusal dropped the session, so the next connection runs a full handshake again.
+        RemoteSession.open(host, port, fingerprint).use {
+            assertTrue("refused session wasn't offered again", !it.resumed)
+            assertEquals(fingerprint, it.fingerprint)
+        }
+    }
+
+    @Test
     fun pairsConnectsAndSendsInput() {
         assumeTrue("set ROMCON_TEST_HOST and ROMCON_TEST_PIN to run", host != null && pin != null)
 
