@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
@@ -47,7 +48,16 @@ data class Welcome(val serverName: String, val token: String, val features: Int 
  * ([Listener.onMedia]) and takes [mediaCommand], and nothing else. Start that one `relaxed`, since it lives
  * in the background, where frequent pings would keep the phone awake.
  */
-class RemoteSession private constructor(private val socket: SSLSocket, private val address: InetAddress, val fingerprint: String) : Closeable {
+class RemoteSession private constructor(
+    private val socket: SSLSocket,
+    private val address: InetAddress,
+    val fingerprint: String,
+    /**
+     * The handshake resumed an earlier TLS session with this host and port instead of running in full. Only seen
+     * for a session at least a second old: Android keeps session times in whole seconds. For tests and diagnostics.
+     */
+    internal val resumed: Boolean,
+) : Closeable {
 
     interface Listener {
         fun onStatus(pcPaused: Boolean)
@@ -142,34 +152,50 @@ class RemoteSession private constructor(private val socket: SSLSocket, private v
         private val PING = FrameBuilder(Proto.PING).build()
 
         /**
-         * Connects and runs the TLS handshake. With [expectedFingerprint] set, a PC presenting any other
-         * certificate is refused before anything secret is sent.
+         * One context for every connection, so its client session cache lets a reconnect to the same host and port
+         * resume the last TLS session: a round trip less, and no key exchange. A resumed handshake never asks the trust
+         * manager, which is why [open] checks the certificate pin on the finished session instead.
+         */
+        private val tls: SSLContext by lazy {
+            SSLContext.getInstance("TLS").apply { init(null, arrayOf(AnyCertificate), SecureRandom()) }
+        }
+
+        /**
+         * Connects and runs the TLS handshake, resuming the last session with this host and port when the PC still has it.
+         * With [expectedFingerprint] set, a PC presenting any other certificate is refused before anything secret is sent.
          */
         fun open(host: String, port: Int, expectedFingerprint: String?): RemoteSession {
             val raw = Socket()
-            val trust = CapturingTrustManager(expectedFingerprint)
             try {
                 raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 raw.tcpNoDelay = true
                 raw.keepAlive = true
-                val context = SSLContext.getInstance("TLS")
-                context.init(null, arrayOf(trust), SecureRandom())
-                val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
+                val ssl = tls.socketFactory.createSocket(raw, host, port, true) as SSLSocket
                 ssl.soTimeout = HELLO_TIMEOUT_MS
+                val started = System.currentTimeMillis()
                 ssl.startHandshake()
-                return RemoteSession(ssl, raw.inetAddress, trust.seen ?: throw RemoteException(FailKind.PROTOCOL, "The PC sent no certificate."))
+                val session = ssl.session
+                val leaf = try {
+                    session.peerCertificates.firstOrNull()
+                } catch (_: SSLPeerUnverifiedException) {
+                    null
+                } ?: throw RemoteException(FailKind.PROTOCOL, "The PC sent no certificate.")
+                val fingerprint = sha256Hex(leaf.encoded)
+                if (expectedFingerprint != null && !expectedFingerprint.equals(fingerprint, ignoreCase = true)) {
+                    // Don't offer this session again: the next try should see whatever certificate is there by then.
+                    session.invalidate()
+                    throw RemoteException(
+                        FailKind.IDENTITY_CHANGED,
+                        "This PC's identity changed since you paired. If you reinstalled RomCon on it, pair again; otherwise someone may be impersonating it.",
+                    )
+                }
+                // A resumed session keeps the time of the full handshake that created it.
+                return RemoteSession(ssl, raw.inetAddress, fingerprint, resumed = session.creationTime / 1000 < started / 1000)
             } catch (e: RemoteException) {
                 raw.closeQuietly()
                 throw e
             } catch (e: SSLException) {
                 raw.closeQuietly()
-                if (trust.mismatch) {
-                    throw RemoteException(
-                        FailKind.IDENTITY_CHANGED,
-                        "This PC's identity changed since you paired. If you reinstalled RomCon on it, pair again; otherwise someone may be impersonating it.",
-                        e,
-                    )
-                }
                 throw RemoteException(FailKind.UNREACHABLE, "Secure connection failed: ${e.message}", e)
             } catch (e: UnknownHostException) {
                 raw.closeQuietly()
@@ -560,19 +586,13 @@ class RemoteSession private constructor(private val socket: SSLSocket, private v
         }
     }
 
-    /** Accepts the PC's self-signed certificate, records its fingerprint, and rejects it if it isn't the pinned one. */
-    private class CapturingTrustManager(private val expected: String?) : X509TrustManager {
-        @Volatile var seen: String? = null
-        @Volatile var mismatch = false
-
+    /**
+     * Lets the PC's self-signed certificate through the handshake. It isn't trust: [open] pins the certificate on the
+     * finished session, which covers resumed sessions too, since those never come through here.
+     */
+    private object AnyCertificate : X509TrustManager {
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-            val leaf = chain?.firstOrNull() ?: throw CertificateException("no certificate")
-            val fp = sha256Hex(leaf.encoded)
-            seen = fp
-            if (expected != null && !expected.equals(fp, ignoreCase = true)) {
-                mismatch = true
-                throw CertificateException("certificate fingerprint changed")
-            }
+            if (chain.isNullOrEmpty()) throw CertificateException("no certificate")
         }
 
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
