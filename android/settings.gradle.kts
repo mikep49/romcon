@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "RomCon"
 include(":app")
+include(":baselineprofile")
