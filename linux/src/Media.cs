@@ -70,6 +70,7 @@ namespace RomCon
         const int PausedKeepMs = 10 * 60 * 1000;
         const int ArtRetryMs = 6000;         // players often set the picture a moment after the title
         const int ArtCheckMs = 1000;
+        const int VolumeMaxAgeMs = IdleCheckMs; // read again on the safety-net look, in case a change went unheard
         const int ArtMaxSide = 480;
         const int ArtMaxSourceBytes = 8 * 1024 * 1024;
         const int MaxTitleChars = 300;
@@ -104,6 +105,11 @@ namespace RomCon
         uint artId, artCounter;
         byte[] art;
         HttpClient http;
+        Listener events;
+        bool volumeKnown;          // the last read of the volume, kept while the sound server says nothing changed
+        int volumeLevel;
+        bool volumeMuted;
+        long volumeReadAt = long.MinValue / 2;
 
         /// <summary>Raised on the polling thread when <see cref="Current"/> changes.</summary>
         public event Action Changed;
@@ -169,7 +175,8 @@ namespace RomCon
 
         void Run()
         {
-            var events = new Listener(Kick);
+            events = new Listener(Kick);
+            volumeReadAt = long.MinValue / 2;
             while (true)
             {
                 lock (gate)
@@ -177,6 +184,7 @@ namespace RomCon
                     if (watchers <= 0)
                     {
                         events.Dispose();
+                        events = null;
                         thread = null;
                         current = MediaSnapshot.None;
                         return;
@@ -190,6 +198,8 @@ namespace RomCon
                 {
                     try { Carry(order.Command, order.Value); }
                     catch (Exception) { }
+                    // Don't wait for the sound server's word that the volume moved.
+                    if (order.Command == Proto.MediaSetVolume || order.Command == Proto.MediaAdjustVolume) volumeReadAt = long.MinValue / 2;
                 }
 
                 MediaSnapshot next = Poll();
@@ -236,6 +246,7 @@ namespace RomCon
             Process volume;
             volatile bool volumeLost;
             long volumeRetryAt;
+            int volumeChanged = 1;
 
             public Listener(Action changed)
             {
@@ -247,6 +258,16 @@ namespace RomCon
 
             /// <summary>True while every change will be heard of.</summary>
             public bool Complete => Players && (Volume || !SystemVolume.Available);
+
+            /// <summary>
+            /// True if the volume may have changed since this was last asked: the sound server said so, or wasn't being
+            /// listened to.
+            /// </summary>
+            public bool TakeVolumeChange()
+            {
+                bool changed = Interlocked.Exchange(ref volumeChanged, 0) != 0;
+                return changed || !Volume;
+            }
 
             /// <summary>Starts listening to whatever isn't yet, trying again now and then. Called on the watcher's thread.</summary>
             public void Maintain(long now)
@@ -343,16 +364,20 @@ namespace RomCon
                             // It ended: the sound server went away or restarted. (Or RomCon stopped it.)
                             if (volume != p) return;
                             volumeLost = true;
+                            Interlocked.Exchange(ref volumeChanged, 1);
                             changed();
                         }
                         // "Event 'change' on sink #47"; a new default output is a change on the server.
                         else if (e.Data.Contains(" on sink #") || e.Data.Contains(" on server"))
                         {
+                            Interlocked.Exchange(ref volumeChanged, 1);
                             changed();
                         }
                     };
                     p.ErrorDataReceived += (s, e) => { };
                     volumeLost = false;
+                    // Whatever changed while nobody listened.
+                    Interlocked.Exchange(ref volumeChanged, 1);
                     p.Start();
                     volume = p;
                     p.StandardInput.Close();
@@ -407,13 +432,27 @@ namespace RomCon
                 return MediaSnapshot.None;
             }
 
-            if (SystemVolume.TryGet(out int volume, out bool muted))
+            ReadVolume(now);
+            if (volumeKnown)
             {
                 snapshot.Can |= Proto.CanVolume;
-                snapshot.Volume = volume;
-                snapshot.Muted = muted;
+                snapshot.Volume = volumeLevel;
+                snapshot.Muted = volumeMuted;
             }
             return snapshot;
+        }
+
+        /// <summary>
+        /// Reading the volume starts a program or two, so it's read again only when the sound server says it changed,
+        /// or every time while the sound server isn't being listened to.
+        /// </summary>
+        void ReadVolume(long now)
+        {
+            // Taken before reading, so a change that comes in during the read is read next time.
+            bool changed = events == null || events.TakeVolumeChange();
+            if (!changed && now - volumeReadAt < VolumeMaxAgeMs) return;
+            volumeKnown = SystemVolume.TryGet(out volumeLevel, out volumeMuted);
+            volumeReadAt = now;
         }
 
         /// <summary>Null when nothing is playing, or was until a few minutes ago.</summary>
@@ -782,8 +821,12 @@ namespace RomCon
 
         public static void Set(int volume)
         {
+            if (TryGet(out _, out bool muted)) Apply(volume, muted);
+        }
+
+        static void Apply(int volume, bool muted)
+        {
             volume = Clamp(volume);
-            if (!TryGet(out _, out bool muted)) return;
             if (tool == Tool.Wpctl)
             {
                 Shell.Run("wpctl", new[] { "set-volume", "@DEFAULT_AUDIO_SINK@", volume + "%" }, 2000, out _);
@@ -811,7 +854,7 @@ namespace RomCon
                 if (delta < 0) return;
                 volume = 0;
             }
-            Set(volume + delta);
+            Apply(volume + delta, muted);
         }
 
         /// <summary>KDE Plasma shows its volume bar for whoever asks; GNOME only for its own keys.</summary>
