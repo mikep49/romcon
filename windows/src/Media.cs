@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -54,14 +55,18 @@ namespace RomCon
     /// <summary>
     /// Watches what Windows says is playing (the same source as the media flyout and the lock screen) and the
     /// master volume, and carries out a phone's media commands. It only runs while a phone is showing media controls.
+    /// Windows says when a player or the volume changes, and only then does the watcher look again.
     /// </summary>
     sealed class MediaWatcher
     {
-        const int PollMs = 1000;
+        const int PollMs = 1000;             // only if Windows won't say when things change
+        const int IdleCheckMs = 30 * 1000;   // a safety net, for a player that doesn't say when it changes
+        const int SettleMs = 100;            // changes come in bursts: a new track brings a title, a picture and a timeline
         const int FastPollMs = 200;          // just after a command, so the phone sees the result quickly
         const int FastForMs = 1500;
         const int PausedKeepMs = 10 * 60 * 1000;
         const int ArtRetryMs = 6000;         // players often set the picture a moment after the title
+        const int ArtCheckMs = 1000;
         const int ArtMaxSide = 480;
         const int ArtMaxSourceBytes = 8 * 1024 * 1024;
         const int MaxTitleChars = 300;
@@ -86,9 +91,13 @@ namespace RomCon
         // class still loads on a Windows too old to have them.
         object manager;
         object session;
+        IDisposable sessionEvents; // a SessionEvents for the manager above
+        IDisposable volumeEvents;  // a SystemVolume.Listener
+        bool listenFailureLogged;
         bool unsupported;
         string lastPlayingApp;
         long lastPlayingAt = long.MinValue / 2;
+        bool wasPlaying;
         string artKey;
         long artUntil;
         string artHash = "";
@@ -126,7 +135,7 @@ namespace RomCon
             wake.Set();
         }
 
-        /// <summary>Look again now instead of at the next poll.</summary>
+        /// <summary>Look again now instead of waiting to hear of a change.</summary>
         public void Kick()
         {
             wake.Set();
@@ -167,6 +176,8 @@ namespace RomCon
                 {
                     if (watchers <= 0)
                     {
+                        // Inside the lock, so a watcher thread started after this one finds nothing of this one's left.
+                        StopListening();
                         thread = null;
                         current = MediaSnapshot.None;
                         return;
@@ -186,7 +197,123 @@ namespace RomCon
                     current = next;
                     Changed?.Invoke();
                 }
-                wake.WaitOne(clock.ElapsedMilliseconds < Interlocked.Read(ref fastUntil) ? FastPollMs : PollMs);
+                if (wake.WaitOne(NextCheckMs()) && orders.IsEmpty)
+                {
+                    // Let the rest of a burst of changes arrive, then look once. What woke us is all looked at
+                    // from the top of the loop, so nothing is lost by clearing the signal.
+                    Thread.Sleep(SettleMs);
+                    wake.Reset();
+                }
+            }
+        }
+
+        /// <summary>How long to wait for a change before looking again anyway.</summary>
+        int NextCheckMs()
+        {
+            long now = clock.ElapsedMilliseconds;
+            bool listening = unsupported || (sessionEvents != null && volumeEvents != null);
+            long wait = listening ? IdleCheckMs : PollMs;
+            if (now < Interlocked.Read(ref fastUntil)) wait = Math.Min(wait, FastPollMs);
+            if (artKey != null && now <= artUntil) wait = Math.Min(wait, ArtCheckMs);
+            // Something paused leaves the phone after a while, though nothing changes then.
+            if (current.State == Proto.MediaPaused) wait = Math.Min(wait, Math.Max(FastPollMs, lastPlayingAt + PausedKeepMs + 1 - now));
+            return (int)wait;
+        }
+
+        void LogListenFailure()
+        {
+            if (listenFailureLogged) return;
+            listenFailureLogged = true;
+            Log.Info("Windows won't say when what's playing or the volume changes, so RomCon checks every second instead.");
+        }
+
+        /// <summary>Forgets the players, to start afresh with the next look.</summary>
+        void DropSessions()
+        {
+            sessionEvents?.Dispose();
+            sessionEvents = null;
+            manager = null;
+            session = null;
+        }
+
+        void StopListening()
+        {
+            DropSessions();
+            volumeEvents?.Dispose();
+            volumeEvents = null;
+        }
+
+        /// <summary>Wakes the watcher whenever Windows says a player has changed: its track, its state or its position.</summary>
+        sealed class SessionEvents : IDisposable
+        {
+            readonly GlobalSystemMediaTransportControlsSessionManager manager;
+            readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, SessionsChangedEventArgs> onSessions;
+            readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs> onCurrent;
+            readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, PlaybackInfoChangedEventArgs> onPlayback;
+            readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs> onProperties;
+            readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, TimelinePropertiesChangedEventArgs> onTimeline;
+            readonly List<GlobalSystemMediaTransportControlsSession> watched = new List<GlobalSystemMediaTransportControlsSession>();
+            volatile bool sessionsChanged = true;
+
+            public SessionEvents(GlobalSystemMediaTransportControlsSessionManager manager, Action changed)
+            {
+                this.manager = manager;
+                onSessions = (m, e) =>
+                {
+                    sessionsChanged = true;
+                    changed();
+                };
+                onCurrent = (m, e) => changed();
+                onPlayback = (s, e) => changed();
+                onProperties = (s, e) => changed();
+                onTimeline = (s, e) => changed();
+                manager.SessionsChanged += onSessions;
+                try
+                {
+                    manager.CurrentSessionChanged += onCurrent;
+                }
+                catch (Exception)
+                {
+                    Dispose();
+                    throw;
+                }
+            }
+
+            /// <summary>
+            /// Listens to the players there are now, if they changed. Called on the watcher's thread, before it reads them:
+            /// Windows tells of a new player on one of its own threads, which shouldn't be kept waiting.
+            /// </summary>
+            public void Follow()
+            {
+                if (!sessionsChanged) return;
+                sessionsChanged = false;
+                Unwatch();
+                foreach (var s in manager.GetSessions())
+                {
+                    watched.Add(s);
+                    s.PlaybackInfoChanged += onPlayback;
+                    s.MediaPropertiesChanged += onProperties;
+                    s.TimelinePropertiesChanged += onTimeline;
+                }
+            }
+
+            void Unwatch()
+            {
+                foreach (var s in watched)
+                {
+                    // A player that has closed can't be told; there's nothing left to stop then.
+                    try { s.PlaybackInfoChanged -= onPlayback; } catch (Exception) { }
+                    try { s.MediaPropertiesChanged -= onProperties; } catch (Exception) { }
+                    try { s.TimelinePropertiesChanged -= onTimeline; } catch (Exception) { }
+                }
+                watched.Clear();
+            }
+
+            public void Dispose()
+            {
+                try { manager.SessionsChanged -= onSessions; } catch (Exception) { }
+                try { manager.CurrentSessionChanged -= onCurrent; } catch (Exception) { }
+                Unwatch();
             }
         }
 
@@ -203,14 +330,19 @@ namespace RomCon
                 catch (Exception ex) when (ex is TypeLoadException || ex is FileNotFoundException || ex is MissingMethodException || ex is PlatformNotSupportedException)
                 {
                     unsupported = true;
+                    StopListening();
                     Log.Info("This version of Windows can't tell RomCon what's playing, so phones won't show media controls.");
                 }
                 catch (Exception)
                 {
-                    // Usually a player that closed mid-read. Start afresh at the next poll.
-                    manager = null;
-                    session = null;
+                    // Usually a player that closed mid-read. Start afresh at the next look.
+                    DropSessions();
                 }
+            }
+            if (volumeEvents == null)
+            {
+                volumeEvents = SystemVolume.Listen(Kick);
+                if (volumeEvents == null) LogListenFailure();
             }
             if (snapshot == null)
             {
@@ -218,6 +350,7 @@ namespace RomCon
                 return MediaSnapshot.None;
             }
 
+            if (volumeEvents != null) ((SystemVolume.Listener)volumeEvents).Follow();
             int volume;
             bool muted;
             if (SystemVolume.TryGet(out volume, out muted))
@@ -233,6 +366,8 @@ namespace RomCon
         [MethodImpl(MethodImplOptions.NoInlining)]
         MediaSnapshot ReadSession(long now)
         {
+            bool was = wasPlaying;
+            wasPlaying = false;
             var sessions = manager as GlobalSystemMediaTransportControlsSessionManager;
             if (sessions == null)
             {
@@ -240,6 +375,19 @@ namespace RomCon
                 manager = sessions;
                 if (sessions == null) return null;
             }
+            if (sessionEvents == null)
+            {
+                try
+                {
+                    sessionEvents = new SessionEvents(sessions, Kick);
+                }
+                catch (Exception)
+                {
+                    LogListenFailure(); // and look every second, as without events; try again next time
+                }
+            }
+            // Before reading, so a change made from here on wakes the watcher.
+            (sessionEvents as SessionEvents)?.Follow();
 
             // Windows names one session as current; prefer whichever is actually playing.
             GlobalSystemMediaTransportControlsSession chosen = sessions.GetCurrentSession();
@@ -275,7 +423,10 @@ namespace RomCon
                 default:
                     return null;
             }
-            if (state == Proto.MediaPlaying)
+            // Nothing is read while a track plays on with no change, so if it was playing at the last look, it
+            // played until just now.
+            bool played = was && app == lastPlayingApp;
+            if (state == Proto.MediaPlaying || played)
             {
                 lastPlayingApp = app;
                 lastPlayingAt = now;
@@ -285,6 +436,7 @@ namespace RomCon
                 // Paused for a long while, or never seen playing: not worth a place on a lock screen.
                 return null;
             }
+            wasPlaying = state == Proto.MediaPlaying;
 
             var snapshot = new MediaSnapshot { State = state, TakenAtMs = now };
             if (controls.IsPlayEnabled || controls.IsPlayPauseToggleEnabled) snapshot.Can |= Proto.CanPlay;
@@ -446,7 +598,7 @@ namespace RomCon
             var s = session as GlobalSystemMediaTransportControlsSession;
             if (s == null) return;
             var controls = s.GetPlaybackInfo().Controls;
-            // These return at once; the result shows up in a later poll.
+            // These return at once; the result shows up when the player says it changed.
             switch (command)
             {
                 case Proto.MediaPlay:
@@ -511,6 +663,33 @@ namespace RomCon
         {
             [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
             [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+            [PreserveSig] int RegisterEndpointNotificationCallback(IMMNotificationClient client);
+            [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PropertyKey
+        {
+            public Guid FormatId;
+            public int PropertyId;
+        }
+
+        // Implemented here, for Windows to call.
+        [ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMNotificationClient
+        {
+            [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string id, int state);
+            [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnDefaultDeviceChanged(int dataFlow, int role, [MarshalAs(UnmanagedType.LPWStr)] string id);
+            [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string id, PropertyKey key);
+        }
+
+        [ComImport, Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioEndpointVolumeCallback
+        {
+            [PreserveSig] int OnNotify(IntPtr data);
         }
 
         [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -522,8 +701,8 @@ namespace RomCon
         [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IAudioEndpointVolume
         {
-            [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
-            [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+            [PreserveSig] int RegisterControlChangeNotify(IAudioEndpointVolumeCallback notify);
+            [PreserveSig] int UnregisterControlChangeNotify(IAudioEndpointVolumeCallback notify);
             [PreserveSig] int GetChannelCount(out uint count);
             [PreserveSig] int SetMasterVolumeLevel(float levelDb, ref Guid context);
             [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid context);
@@ -612,6 +791,121 @@ namespace RomCon
         static int ToPercent(float level)
         {
             return Math.Max(0, Math.Min(100, (int)Math.Round(level * 100)));
+        }
+
+        /// <summary>A <see cref="Listener"/> that calls <paramref name="changed"/>, or null if Windows won't say.</summary>
+        public static IDisposable Listen(Action changed)
+        {
+            try
+            {
+                return new Listener(changed);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Hears from Windows when the master volume changes, or when it starts playing through another device. Windows
+        /// calls it on threads of its own.
+        /// </summary>
+        public sealed class Listener : IMMNotificationClient, IAudioEndpointVolumeCallback, IDisposable
+        {
+            readonly Action changed;
+            IMMDeviceEnumerator enumerator;
+            IMMDevice device;
+            IAudioEndpointVolume endpoint;
+            volatile bool deviceChanged = true;
+
+            public Listener(Action changed)
+            {
+                this.changed = changed;
+                enumerator = (IMMDeviceEnumerator)new DeviceEnumerator();
+                int result = enumerator.RegisterEndpointNotificationCallback(this);
+                if (result != 0)
+                {
+                    Marshal.ReleaseComObject(enumerator);
+                    enumerator = null;
+                    Marshal.ThrowExceptionForHR(result);
+                }
+            }
+
+            /// <summary>
+            /// Moves to the device Windows plays through now, if that has changed. Called on the watcher's thread: Windows
+            /// doesn't allow it from inside its own calls.
+            /// </summary>
+            public void Follow()
+            {
+                if (!deviceChanged || enumerator == null) return;
+                deviceChanged = false;
+                Detach();
+                try
+                {
+                    IMMDevice found;
+                    if (enumerator.GetDefaultAudioEndpoint(ERender, EMultimedia, out found) != 0 || found == null) return; // none for now
+                    device = found;
+                    Guid iid = typeof(IAudioEndpointVolume).GUID;
+                    object activated;
+                    if (found.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out activated) != 0 || activated == null) return;
+                    var volume = (IAudioEndpointVolume)activated;
+                    if (volume.RegisterControlChangeNotify(this) != 0)
+                    {
+                        Marshal.ReleaseComObject(volume);
+                        return;
+                    }
+                    endpoint = volume;
+                }
+                catch (Exception)
+                {
+                    Detach();
+                }
+            }
+
+            void Detach()
+            {
+                if (endpoint != null)
+                {
+                    try { endpoint.UnregisterControlChangeNotify(this); } catch (Exception) { }
+                    Marshal.ReleaseComObject(endpoint);
+                    endpoint = null;
+                }
+                if (device != null)
+                {
+                    Marshal.ReleaseComObject(device);
+                    device = null;
+                }
+            }
+
+            public void Dispose()
+            {
+                Detach();
+                if (enumerator == null) return;
+                try { enumerator.UnregisterEndpointNotificationCallback(this); } catch (Exception) { }
+                Marshal.ReleaseComObject(enumerator);
+                enumerator = null;
+            }
+
+            int IAudioEndpointVolumeCallback.OnNotify(IntPtr data)
+            {
+                changed();
+                return 0;
+            }
+
+            int IMMNotificationClient.OnDefaultDeviceChanged(int dataFlow, int role, string id)
+            {
+                if (dataFlow == ERender)
+                {
+                    deviceChanged = true;
+                    changed();
+                }
+                return 0;
+            }
+
+            int IMMNotificationClient.OnDeviceStateChanged(string id, int state) => 0;
+            int IMMNotificationClient.OnDeviceAdded(string id) => 0;
+            int IMMNotificationClient.OnDeviceRemoved(string id) => 0;
+            int IMMNotificationClient.OnPropertyValueChanged(string id, PropertyKey key) => 0;
         }
 
         /// <summary>Looks the device up each time, so it's always the one Windows is playing through now.</summary>

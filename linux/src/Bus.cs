@@ -184,13 +184,17 @@ namespace RomCon
                 (m, s) => m.GetBodyReader().ReadVariantValue(), timeoutMs);
         }
 
-        /// <summary>Calls <paramref name="handler"/> on a background thread for each matching signal, until disposed.</summary>
-        public async Task<IDisposable> SubscribeAsync<T>(MatchRule rule, MessageValueReader<T> read, Action<T> handler)
+        /// <summary>
+        /// Calls <paramref name="handler"/> on a background thread for each matching signal, until disposed. If the connection
+        /// is lost, the signals stop and <paramref name="lost"/>, if given, is called.
+        /// </summary>
+        public async Task<IDisposable> SubscribeAsync<T>(MatchRule rule, MessageValueReader<T> read, Action<T> handler, Action lost = null)
         {
             return await Connection.AddMatchAsync(rule, read, (ex, value, rs, hs) =>
             {
                 if (ex == null) handler(value);
-            }, null, null, false, ObserverFlags.None).ConfigureAwait(false);
+                else lost?.Invoke();
+            }, null, null, false, lost != null ? ObserverFlags.EmitOnConnectionDispose : ObserverFlags.None).ConfigureAwait(false);
         }
 
         /// <summary>A variant's value, without the extra variant layers some programs wrap it in.</summary>
