@@ -128,6 +128,8 @@ str artist
 
 The phone moves the position on by itself from `positionMs` at `ratePercent`, so the PC sends a new MEDIA for a position only when it jumps. A paused player is reported for 10 minutes after it was last playing, then as state 0. While remote control is paused on the PC, and as the PC goes to sleep, the state is 0.
 
+The PC doesn't poll for any of this while a media link is up. Windows' media sessions and Linux's MPRIS players say when their track, state or position changes, and so do Windows' audio service and the Linux sound server (through `pactl subscribe`) for the volume. The PC then reads everything once, about 100 ms after the first change of a burst. On top of that it looks every second for 6 seconds after a new track (players often add the artwork late), every 200 ms for 1.5 seconds after a media command, and every 30 seconds in case a player changed without saying so. Whatever it can't listen to, such as the volume on a Linux PC without `pactl`, it checks every second, as before.
+
 A non-zero `artId` names a JPEG (at most 480 pixels a side) that follows in MEDIA_ART frames, unless this connection has already been sent that id:
 
 ```

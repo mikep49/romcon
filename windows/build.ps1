@@ -29,7 +29,9 @@ $compiler = Find-Compiler
 New-Item -ItemType Directory -Force $out | Out-Null
 $sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName }
 $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Security.dll', 'System.Runtime.dll', 'System.ServiceProcess.dll',
-    'Microsoft.CSharp.dll', 'System.Web.Extensions.dll' |
+    'Microsoft.CSharp.dll', 'System.Web.Extensions.dll',
+    # Lets C# subscribe to the events of the Windows media APIs below.
+    'System.Runtime.InteropServices.WindowsRuntime.dll' |
     ForEach-Object { "/reference:$(Join-Path $fx $_)" }
 # UI Automation, which reads UAC prompts and presses their buttons. Part of WPF, which ships with the framework.
 $refs += 'UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll' |

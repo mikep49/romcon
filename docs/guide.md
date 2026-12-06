@@ -149,7 +149,7 @@ The [Security](#security) section says what the rule allows.
 
   Shortcuts that are the same on Linux, like Ctrl+C or Alt+F4, go through as they are.
 - **Lock PC** asks the desktop to lock the screen through systemd-logind, or through its screen saver if that doesn't work.
-- **Media controls** show what any player that supports MPRIS is playing, which covers browsers, Spotify, VLC and most others. That's the same list GNOME's and KDE's own media controls show. Volume is the default output's, read and set through PipeWire (`wpctl`) or PulseAudio (`pactl`).
+- **Media controls** show what any player that supports MPRIS is playing, which covers browsers, Spotify, VLC and most others. That's the same list GNOME's and KDE's own media controls show. Volume is the default output's, read and set through PipeWire (`wpctl`) or PulseAudio (`pactl`). RomCon hears about volume changes through `pactl`, which works with both. Without it, RomCon checks what's playing every second while a phone shows media controls.
 - **Desktop buttons** on the phone show the desktop's workspaces.
 - **Notifications** use the desktop's own, when a phone connects or an update is ready.
 - **Updates** download the new AppImage and put it in place of the old one, then restart RomCon. RomCon needs to be able to write to the folder the AppImage is in. If it can't, it offers to open the download page instead.

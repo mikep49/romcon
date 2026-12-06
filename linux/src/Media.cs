@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using SkiaSharp;
 using Tmds.DBus.Protocol;
 
@@ -53,18 +54,22 @@ namespace RomCon
     /// <summary>
     /// Watches what the desktop says is playing: every player that offers MPRIS on D-Bus, which is what GNOME's and KDE's
     /// own media controls show (browsers, Spotify, VLC and the rest). Also reads the master volume, and carries out a phone's
-    /// media commands. It only runs while a phone is showing media controls.
+    /// media commands. It only runs while a phone is showing media controls. Players announce their changes on D-Bus and
+    /// the sound server announces volume changes, and only then does the watcher look again.
     /// </summary>
     sealed class MediaWatcher
     {
         const string Prefix = "org.mpris.MediaPlayer2.";
         const string ObjectPath = "/org/mpris/MediaPlayer2";
         const string PlayerInterface = "org.mpris.MediaPlayer2.Player";
-        const int PollMs = 1000;
+        const int PollMs = 1000;             // only while something won't say when it changes
+        const int IdleCheckMs = 30 * 1000;   // a safety net, for a player that doesn't announce its changes
+        const int SettleMs = 100;            // changes come in bursts: a new track brings a title, a picture and a length
         const int FastPollMs = 200;          // just after a command, so the phone sees the result quickly
         const int FastForMs = 1500;
         const int PausedKeepMs = 10 * 60 * 1000;
         const int ArtRetryMs = 6000;         // players often set the picture a moment after the title
+        const int ArtCheckMs = 1000;
         const int ArtMaxSide = 480;
         const int ArtMaxSourceBytes = 8 * 1024 * 1024;
         const int MaxTitleChars = 300;
@@ -89,9 +94,9 @@ namespace RomCon
         bool unsupported;
         string player;             // the D-Bus name of the player the last snapshot described
         string trackId;
-        long positionUs;
         string lastPlayingApp;
         long lastPlayingAt = long.MinValue / 2;
+        bool wasPlaying;
         string artKey;
         long artUntil;
         string artSource;
@@ -129,7 +134,7 @@ namespace RomCon
             wake.Set();
         }
 
-        /// <summary>Look again now instead of at the next poll.</summary>
+        /// <summary>Look again now instead of waiting to hear of a change.</summary>
         public void Kick()
         {
             wake.Set();
@@ -164,17 +169,22 @@ namespace RomCon
 
         void Run()
         {
+            var events = new Listener(Kick);
             while (true)
             {
                 lock (gate)
                 {
                     if (watchers <= 0)
                     {
+                        events.Dispose();
                         thread = null;
                         current = MediaSnapshot.None;
                         return;
                     }
                 }
+
+                // Before reading, so a change made from here on wakes the watcher.
+                if (!unsupported) events.Maintain(clock.ElapsedMilliseconds);
 
                 while (orders.TryDequeue(out Order order))
                 {
@@ -188,7 +198,185 @@ namespace RomCon
                     current = next;
                     Changed?.Invoke();
                 }
-                wake.WaitOne(clock.ElapsedMilliseconds < Interlocked.Read(ref fastUntil) ? FastPollMs : PollMs);
+                if (wake.WaitOne(NextCheckMs(unsupported || events.Complete)) && orders.IsEmpty)
+                {
+                    // Let the rest of a burst of changes arrive, then look once. What woke us is all looked at
+                    // from the top of the loop, so nothing is lost by clearing the signal.
+                    Thread.Sleep(SettleMs);
+                    wake.Reset();
+                }
+            }
+        }
+
+        /// <summary>How long to wait for a change before looking again anyway.</summary>
+        int NextCheckMs(bool listening)
+        {
+            long now = clock.ElapsedMilliseconds;
+            long wait = listening ? IdleCheckMs : PollMs;
+            if (now < Interlocked.Read(ref fastUntil)) wait = Math.Min(wait, FastPollMs);
+            if (artKey != null && now <= artUntil) wait = Math.Min(wait, ArtCheckMs);
+            // Something paused leaves the phone after a while, though nothing changes then.
+            if (current.State == Proto.MediaPaused) wait = Math.Min(wait, Math.Max(FastPollMs, lastPlayingAt + PausedKeepMs + 1 - now));
+            return (int)wait;
+        }
+
+        /// <summary>
+        /// Wakes the watcher when a player announces a change on D-Bus, when a player comes or goes, and when the sound
+        /// server says the volume or the default output changed (through <c>pactl subscribe</c>, which PulseAudio and
+        /// PipeWire both answer). Whatever can't be listened to is looked at every second instead, as before.
+        /// </summary>
+        sealed class Listener : IDisposable
+        {
+            const int RetryMs = 30 * 1000;
+
+            readonly Action changed;
+            readonly List<IDisposable> subscriptions = new List<IDisposable>();
+            volatile bool busLost;
+            long busRetryAt;
+            Process volume;
+            volatile bool volumeLost;
+            long volumeRetryAt;
+
+            public Listener(Action changed)
+            {
+                this.changed = changed;
+            }
+
+            bool Players => subscriptions.Count > 0 && !busLost;
+            bool Volume => volume != null && !volumeLost;
+
+            /// <summary>True while every change will be heard of.</summary>
+            public bool Complete => Players && (Volume || !SystemVolume.Available);
+
+            /// <summary>Starts listening to whatever isn't yet, trying again now and then. Called on the watcher's thread.</summary>
+            public void Maintain(long now)
+            {
+                if (!Players && now >= busRetryAt)
+                {
+                    busRetryAt = now + RetryMs;
+                    Unsubscribe();
+                    busLost = false;
+                    try
+                    {
+                        // A player's state, track, length or abilities.
+                        Subscribe(new MatchRule
+                        {
+                            Type = MessageType.Signal,
+                            Interface = "org.freedesktop.DBus.Properties",
+                            Member = "PropertiesChanged",
+                            Path = ObjectPath,
+                            Arg0 = PlayerInterface,
+                        }, (m, s) => true);
+                        // A jump in position, which players don't announce as a property change.
+                        Subscribe(new MatchRule { Type = MessageType.Signal, Interface = PlayerInterface, Member = "Seeked", Path = ObjectPath }, (m, s) => true);
+                        // A player that opens or closes. This library spells Arg0Namespace in a way dbus-daemon refuses, so
+                        // this hears every program that comes and goes on the bus, and picks out the players itself.
+                        Subscribe(new MatchRule
+                        {
+                            Type = MessageType.Signal,
+                            Sender = "org.freedesktop.DBus",
+                            Interface = "org.freedesktop.DBus",
+                            Member = "NameOwnerChanged",
+                        }, (m, s) => m.GetBodyReader().ReadString().StartsWith(Prefix, StringComparison.Ordinal));
+                    }
+                    catch (Exception)
+                    {
+                        Unsubscribe();
+                    }
+                }
+                if (!Volume && SystemVolume.Available && now >= volumeRetryAt)
+                {
+                    volumeRetryAt = now + RetryMs;
+                    StopVolume();
+                    StartVolume();
+                }
+            }
+
+            /// <summary>Wakes the watcher for each signal that <paramref name="matters"/> says is about a player.</summary>
+            void Subscribe(MatchRule rule, MessageValueReader<bool> matters)
+            {
+                var task = Bus.Session.SubscribeAsync(rule, matters, relevant =>
+                {
+                    if (relevant) changed();
+                }, () =>
+                {
+                    busLost = true;
+                    changed();
+                });
+                if (!task.Wait(3000))
+                {
+                    task.ContinueWith(t => t.Result.Dispose(), TaskContinuationOptions.OnlyOnRanToCompletion);
+                    throw new TimeoutException("No answer on D-Bus.");
+                }
+                subscriptions.Add(task.Result);
+            }
+
+            void Unsubscribe()
+            {
+                foreach (var s in subscriptions)
+                {
+                    try { s.Dispose(); } catch (Exception) { }
+                }
+                subscriptions.Clear();
+            }
+
+            void StartVolume()
+            {
+                string pactl = Shell.Which("pactl");
+                if (pactl == null) return;
+                try
+                {
+                    var info = new ProcessStartInfo(pactl)
+                    {
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        RedirectStandardInput = true,
+                    };
+                    info.ArgumentList.Add("subscribe");
+                    info.Environment["LC_ALL"] = "C"; // its lines are translated otherwise
+                    var p = new Process { StartInfo = info };
+                    p.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data == null)
+                        {
+                            // It ended: the sound server went away or restarted. (Or RomCon stopped it.)
+                            if (volume != p) return;
+                            volumeLost = true;
+                            changed();
+                        }
+                        // "Event 'change' on sink #47"; a new default output is a change on the server.
+                        else if (e.Data.Contains(" on sink #") || e.Data.Contains(" on server"))
+                        {
+                            changed();
+                        }
+                    };
+                    p.ErrorDataReceived += (s, e) => { };
+                    volumeLost = false;
+                    p.Start();
+                    volume = p;
+                    p.StandardInput.Close();
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                }
+                catch (Exception)
+                {
+                    StopVolume();
+                }
+            }
+
+            void StopVolume()
+            {
+                if (volume == null) return;
+                try { volume.Kill(); } catch (Exception) { }
+                volume.Dispose();
+                volume = null;
+            }
+
+            public void Dispose()
+            {
+                Unsubscribe();
+                StopVolume();
             }
         }
 
@@ -209,7 +397,7 @@ namespace RomCon
                 }
                 catch (Exception)
                 {
-                    // Usually a player that closed mid-read. Start afresh at the next poll.
+                    // Usually a player that closed mid-read. Start afresh at the next look.
                     player = null;
                 }
             }
@@ -231,6 +419,8 @@ namespace RomCon
         /// <summary>Null when nothing is playing, or was until a few minutes ago.</summary>
         MediaSnapshot ReadPlayers(long now)
         {
+            bool was = wasPlaying;
+            wasPlaying = false;
             var players = new List<(string Name, Dictionary<string, VariantValue> Props)>();
             foreach (string name in Bus.Session.ListNames())
             {
@@ -267,7 +457,10 @@ namespace RomCon
                 default: return null;
             }
             string app = chosen.Name;
-            if (state == Proto.MediaPlaying)
+            // Nothing is read while a track plays on with no change, so if it was playing at the last look, it
+            // played until just now.
+            bool played = was && app == lastPlayingApp;
+            if (state == Proto.MediaPlaying || played)
             {
                 lastPlayingApp = app;
                 lastPlayingAt = now;
@@ -277,6 +470,7 @@ namespace RomCon
                 // Paused for a long while, or never seen playing: not worth a place on a lock screen.
                 return null;
             }
+            wasPlaying = state == Proto.MediaPlaying;
 
             var meta = Dict(props, "Metadata");
             var snapshot = new MediaSnapshot { State = state, TakenAtMs = now };
@@ -293,12 +487,11 @@ namespace RomCon
             snapshot.RatePercent = (int)Math.Round(rate * 100);
 
             long length = Long(meta, "mpris:length");
-            positionUs = Long(props, "Position");
             trackId = String(meta, "mpris:trackid");
             if (length > 0)
             {
                 snapshot.DurationMs = length / 1000;
-                snapshot.PositionMs = Math.Max(0, Math.Min(length, positionUs)) / 1000;
+                snapshot.PositionMs = Math.Max(0, Math.Min(length, Long(props, "Position"))) / 1000;
                 if (Bool(props, "CanSeek") && Bool(props, "CanControl", true)) snapshot.Can |= Proto.CanSeek;
             }
 
@@ -433,7 +626,18 @@ namespace RomCon
                     }
                     else
                     {
-                        long offset = wanted - positionUs; // players without track ids only seek by an offset
+                        // Players without track ids only seek by an offset, so it needs to know where the player is now:
+                        // the last look may have been a while ago.
+                        long position;
+                        try
+                        {
+                            position = Number(Bus.Session.Get(target, ObjectPath, PlayerInterface, "Position", 1000));
+                        }
+                        catch (Exception)
+                        {
+                            position = current.PositionAt(clock.ElapsedMilliseconds) * 1000;
+                        }
+                        long offset = wanted - position;
                         Bus.Session.CallAsync(target, ObjectPath, PlayerInterface, "Seek", "x", (ref MessageWriter w) => w.WriteInt64(offset));
                     }
                     break;
@@ -442,7 +646,7 @@ namespace RomCon
 
         static void Call(string target, string method)
         {
-            // Started and left to finish by itself; the result shows up in a later poll.
+            // Started and left to finish by itself; the result shows up when the player announces it.
             Bus.Session.CallAsync(target, ObjectPath, PlayerInterface, method);
         }
 
@@ -490,14 +694,19 @@ namespace RomCon
         static long Long(Dictionary<string, VariantValue> d, string key)
         {
             var v = Value(d, key);
-            if (v == null) return 0;
-            switch (v.Value.Type)
+            return v == null ? 0 : Number(v.Value);
+        }
+
+        static long Number(VariantValue v)
+        {
+            v = Bus.Unwrap(v);
+            switch (v.Type)
             {
-                case VariantValueType.Int64: return v.Value.GetInt64();
-                case VariantValueType.UInt64: return (long)Math.Min(v.Value.GetUInt64(), long.MaxValue);
-                case VariantValueType.Int32: return v.Value.GetInt32();
-                case VariantValueType.UInt32: return v.Value.GetUInt32();
-                case VariantValueType.Double: return (long)v.Value.GetDouble();
+                case VariantValueType.Int64: return v.GetInt64();
+                case VariantValueType.UInt64: return (long)Math.Min(v.GetUInt64(), long.MaxValue);
+                case VariantValueType.Int32: return v.GetInt32();
+                case VariantValueType.UInt32: return v.GetUInt32();
+                case VariantValueType.Double: return (long)v.GetDouble();
                 default: return 0;
             }
         }
@@ -527,12 +736,22 @@ namespace RomCon
         static Tool tool = Tool.Unknown;
         static readonly Regex Percent = new Regex(@"(\d+)%", RegexOptions.Compiled);
 
+        /// <summary>Whether there's a tool to read the volume with.</summary>
+        public static bool Available
+        {
+            get
+            {
+                if (tool == Tool.Unknown) tool = Shell.Which("wpctl") != null ? Tool.Wpctl : Shell.Which("pactl") != null ? Tool.Pactl : Tool.None;
+                return tool != Tool.None;
+            }
+        }
+
         /// <summary>False when there's no sound server or output to ask.</summary>
         public static bool TryGet(out int volume, out bool muted)
         {
             volume = 0;
             muted = false;
-            if (tool == Tool.Unknown) tool = Shell.Which("wpctl") != null ? Tool.Wpctl : Shell.Which("pactl") != null ? Tool.Pactl : Tool.None;
+            if (!Available) return false;
             if (tool == Tool.Wpctl)
             {
                 // "Volume: 0.40" or "Volume: 0.40 [MUTED]"
