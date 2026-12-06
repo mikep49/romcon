@@ -89,7 +89,8 @@ data class AppSettings(
     val keepScreenOn: Boolean = true,
     /** A lock button on the control screen. Off by default: a locked PC can only be unlocked at the PC. */
     val lockButton: Boolean = false,
-    val transport: Transport = Transport.TCP,
+    /** How pointer movement and scrolling travel. UDP falls back to TCP by itself while UDP can't get through. */
+    val transport: Transport = Transport.UDP,
     /** Show media controls on the lock screen while a paired PC plays something. */
     val lockScreenMedia: Boolean = true,
     /** While the PC plays, the phone's volume buttons change the PC's volume. */
@@ -192,11 +193,20 @@ class Store(context: Context) {
             scrollNotches = prefs.getBoolean("scrollNotches", d.scrollNotches),
             keepScreenOn = prefs.getBoolean("keepScreenOn", d.keepScreenOn),
             lockButton = prefs.getBoolean("lockButton", d.lockButton),
-            transport = prefs.getString("transport", null)?.let { name -> Transport.entries.firstOrNull { it.name == name } } ?: d.transport,
+            transport = loadTransport(d.transport),
             lockScreenMedia = prefs.getBoolean("lockScreenMedia", d.lockScreenMedia),
             volumeKeys = prefs.getBoolean("volumeKeys", d.volumeKeys),
             backgroundMinutes = prefs.getInt("backgroundMinutes", d.backgroundMinutes).takeIf { it in BackgroundLimit.CHOICES } ?: d.backgroundMinutes,
         )
+    }
+
+    /**
+     * Read from "pointerTransport". Before UDP was the default, every save wrote TCP under "transport" whether
+     * or not it was ever chosen, so only a UDP found there is carried over and anything else gets the default.
+     */
+    private fun loadTransport(default: Transport): Transport {
+        fun parse(key: String) = prefs.getString(key, null)?.let { name -> Transport.entries.firstOrNull { it.name == name } }
+        return parse("pointerTransport") ?: Transport.UDP.takeIf { parse("transport") == it } ?: default
     }
 
     fun saveSettings(s: AppSettings) {
@@ -223,7 +233,7 @@ class Store(context: Context) {
             putBoolean("scrollNotches", s.scrollNotches)
             putBoolean("keepScreenOn", s.keepScreenOn)
             putBoolean("lockButton", s.lockButton)
-            putString("transport", s.transport.name)
+            putString("pointerTransport", s.transport.name)
             putBoolean("lockScreenMedia", s.lockScreenMedia)
             putBoolean("volumeKeys", s.volumeKeys)
             putInt("backgroundMinutes", s.backgroundMinutes)

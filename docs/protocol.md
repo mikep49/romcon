@@ -153,7 +153,7 @@ Playback commands go to the player the last MEDIA described. The PC doesn't answ
 
 ## Pointer movement over UDP (UDP 50505)
 
-Optional, and chosen on the phone (Settings, Connection). MOUSE_MOVE and SCROLL can travel as UDP datagrams, so a packet the network drops costs one movement instead of stalling the pointer while TCP resends. Sign-in and every other message stay on the TLS connection, which also carries the key. The UDP port has the same number as the TCP port.
+On by default, and can be turned off on the phone (Settings, Connection). MOUSE_MOVE and SCROLL can travel as UDP datagrams, so a packet the network drops costs one movement instead of stalling the pointer while TCP resends. Sign-in and every other message stay on the TLS connection, which also carries the key. The UDP port has the same number as the TCP port.
 
 1. After WELCOME the phone sends UDP_REQUEST. A PC without UDP support ignores it, and the phone carries on with TCP.
 2. The PC answers UDP_OFFER with a random channel id and a random 256-bit key, both good for this connection only.
