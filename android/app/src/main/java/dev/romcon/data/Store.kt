@@ -122,8 +122,16 @@ data class AppSettings(
     }
 }
 
-/** Everything lives in app-private storage, and backups are disabled in the manifest so tokens never leave the phone. */
+/**
+ * Everything lives in app-private storage, and backups are disabled in the manifest so tokens never leave the phone.
+ * Pairing tokens are also encrypted with a key held by the Android Keystore.
+ */
 class Store(context: Context) {
+    private companion object {
+        /** The app and the media link service each have a Store; saving the PC list goes one at a time. */
+        val pcsLock = Any()
+    }
+
     private val prefs = context.getSharedPreferences("romcon", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
 
@@ -144,42 +152,78 @@ class Store(context: Context) {
             return if (Build.MODEL.startsWith(maker, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}"
         }
 
+    /**
+     * Pairing tokens are saved encrypted under "tokenEnc" (see [TokenCipher]). A token that can't be decrypted
+     * loads as empty, so the PC turns the phone down and the app offers to pair again. Tokens found in plain
+     * text under "token", from before encryption, are encrypted here and saved back.
+     */
     fun loadPcs(): List<SavedPc> {
         val raw = prefs.getString("pcs", null) ?: return emptyList()
-        return try {
+        var plain = false
+        val pcs = try {
             val array = JSONArray(raw)
             (0 until array.length()).map { i ->
                 val o = array.getJSONObject(i)
+                val id = o.getString("id")
+                val token = if (o.has("tokenEnc")) {
+                    TokenCipher.decrypt(o.getString("tokenEnc"), id).orEmpty()
+                } else {
+                    o.optString("token").also { if (it.isNotEmpty()) plain = true }
+                }
                 SavedPc(
-                    id = o.getString("id"),
+                    id = id,
                     name = o.getString("name"),
                     host = o.getString("host"),
                     port = o.getInt("port"),
                     fingerprint = o.getString("fingerprint"),
-                    token = o.getString("token"),
+                    token = token,
                     lastUsed = o.optLong("lastUsed"),
                 )
             }
         } catch (_: Exception) {
-            emptyList()
+            return emptyList()
         }
+        if (plain) savePcs(pcs, onlyIfStill = raw)
+        return pcs
     }
 
-    fun savePcs(pcs: List<SavedPc>) {
+    fun savePcs(pcs: List<SavedPc>) = savePcs(pcs, onlyIfStill = null)
+
+    /** With [onlyIfStill], writes only while the saved list is still that one, so a stale list never wins. */
+    private fun savePcs(pcs: List<SavedPc>, onlyIfStill: String?): Unit = synchronized(pcsLock) {
+        val raw = prefs.getString("pcs", null)
+        if (onlyIfStill != null && raw != onlyIfStill) return
+        val stored = storedTokens(raw)
         val array = JSONArray()
         pcs.forEach { pc ->
-            array.put(
-                JSONObject()
-                    .put("id", pc.id)
-                    .put("name", pc.name)
-                    .put("host", pc.host)
-                    .put("port", pc.port)
-                    .put("fingerprint", pc.fingerprint)
-                    .put("token", pc.token)
-                    .put("lastUsed", pc.lastUsed),
-            )
+            val o = JSONObject()
+                .put("id", pc.id)
+                .put("name", pc.name)
+                .put("host", pc.host)
+                .put("port", pc.port)
+                .put("fingerprint", pc.fingerprint)
+                .put("lastUsed", pc.lastUsed)
+            if (pc.token.isEmpty()) {
+                // It couldn't be decrypted, maybe only for a moment: keep what was saved rather than lose the pairing.
+                stored[pc.id]?.let { o.put("tokenEnc", it) }
+            } else {
+                // Without a working Keystore, keep it as before rather than break pairing; a later load tries again.
+                TokenCipher.encrypt(pc.token, pc.id)?.let { o.put("tokenEnc", it) } ?: o.put("token", pc.token)
+            }
+            array.put(o)
         }
-        prefs.edit { putString("pcs", array.toString()) }
+        val json = array.toString()
+        if (json != raw) prefs.edit { putString("pcs", json) }
+    }
+
+    /** The encrypted tokens in a saved list, by PC id. */
+    private fun storedTokens(raw: String?): Map<String, String> = try {
+        val array = JSONArray(raw ?: return emptyMap())
+        (0 until array.length()).map { array.getJSONObject(it) }
+            .filter { it.has("tokenEnc") }
+            .associate { it.getString("id") to it.getString("tokenEnc") }
+    } catch (_: Exception) {
+        emptyMap()
     }
 
     fun loadSettings(): AppSettings {
