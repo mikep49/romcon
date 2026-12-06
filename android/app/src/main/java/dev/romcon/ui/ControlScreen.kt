@@ -153,6 +153,12 @@ fun ControlScreen(vm: AppViewModel) {
 
             override fun click(button: Int) = vm.click(button)
 
+            override fun hold(vk: Int, down: Boolean) = vm.holdKey(vk, down)
+
+            override fun shortcut(vk: Int, mods: Int) = vm.gestureKey(vk, mods)
+
+            override fun desktop(step: Int) = vm.stepDesktop(step)
+
             override fun haptic(feel: Feel) = vm.feel(feel)
         }
     }

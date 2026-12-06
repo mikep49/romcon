@@ -19,10 +19,18 @@ Everything the [README](../README.md) leaves out.
 - Tap to left-click, two-finger tap to right-click, three-finger tap to middle-click.
 - Two-finger scroll, vertical and horizontal, with momentum and a natural/traditional switch.
 - Double-tap and drag to drag (selecting text, moving windows), like a laptop touchpad.
+- Pinch two fingers apart or together to zoom. Like a precision touchpad, this holds Ctrl and turns the mouse wheel a notch at a time, so it zooms browsers, File Explorer, Office and anything else that zooms with Ctrl and the wheel.
+- Swipe three or four fingers, like on a precision touchpad:
+  - Up for Task View (Win+Tab).
+  - Down to show the desktop (Win+D).
+  - Sideways with three fingers to switch apps. Alt stays held while your fingers are down, so the app switcher stays open: keep moving the same way to go further back through your apps, or back the other way. Lift your fingers to switch.
+  - Sideways with four fingers to switch virtual desktops, one per swipe. The desktops follow your fingers, so swiping left brings in the desktop to the right.
+
+  Settings, Mouse can swap what three and four fingers do sideways, and turn pinching or swiping off.
 - A scroll bar down the right side of the pad: slide one finger along it to scroll.
 - Optional Back and Forward buttons along the bottom of the pad. They're a mouse's side buttons, so they go back and forward in browsers, File Explorer and most other apps. Turn on either or both under Settings, Mouse.
 - Optional desktop buttons along the top of the pad: 1, 2, 3 and so on, one for each of the PC's virtual desktops (the ones Task View shows), with the one on screen picked out. Tap one to go straight to it. They only appear while the PC has more than one desktop, and follow along as you add, remove or switch desktops on the PC. Turn them on under Settings, Mouse.
-- Haptic feedback, like a laptop's haptic touchpad: a click when you tap, a firmer one for right and middle clicks, and a click as a drag starts with a lighter one as you let go. The Left, Right and Middle buttons on the bottom bar click down and up the same way, and keys click too. The scroll bar ticks like a mouse wheel as you slide along it.
+- Haptic feedback, like a laptop's haptic touchpad: a click when you tap, a firmer one for right and middle clicks, and a click as a drag starts with a lighter one as you let go. The Left, Right and Middle buttons on the bottom bar click down and up the same way, and keys click too. The scroll bar ticks like a mouse wheel as you slide along it, and pinching and switching apps tick at each step.
 - Turn haptics off, or set how strong they are, under Settings, Haptics. Each step of the slider clicks at its strength, so you can pick one by feel. From Android 13, Android's own *Touch feedback* (under Sound & vibration) also has to be on; the Haptics page says when it isn't.
 
 ### Bottom bar

@@ -30,6 +30,15 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK, OLED }
  */
 enum class Transport { TCP, UDP }
 
+/** What three fingers swiping sideways switch between; four fingers switch the other. Saved by name. */
+enum class SideSwipe {
+    APPS,
+    DESKTOPS,
+    ;
+
+    val other: SideSwipe get() = if (this == APPS) DESKTOPS else APPS
+}
+
 /**
  * A button that can sit on the bar under the trackpad. The names are saved in preferences, so don't rename them.
  * [label] is the short text under the icon; [title] names it in Settings, and [summary] says what's in it when the name doesn't.
@@ -77,6 +86,12 @@ data class AppSettings(
     val forwardButton: Boolean = false,
     /** Numbered buttons along the top of the trackpad, one per virtual desktop on the PC, when it has more than one. */
     val desktopButtons: Boolean = false,
+    /** Two fingers spreading apart or pinching together zoom, as Ctrl and the mouse wheel. */
+    val pinchZoom: Boolean = true,
+    /** Three- and four-finger swipes: up for Task View, down for the desktop, sideways to switch apps or desktops. */
+    val swipeGestures: Boolean = true,
+    /** What three fingers swiping sideways switch; four fingers switch the other. */
+    val threeFingerSideways: SideSwipe = SideSwipe.APPS,
     val typingPreview: Boolean = true,
     /** The phone keyboard closes after its Enter key, as after sending a message or a search. */
     val hideKeyboardOnEnter: Boolean = true,
@@ -186,6 +201,10 @@ class Store(context: Context) {
             backButton = prefs.getBoolean("backButton", d.backButton),
             forwardButton = prefs.getBoolean("forwardButton", d.forwardButton),
             desktopButtons = prefs.getBoolean("desktopButtons", d.desktopButtons),
+            pinchZoom = prefs.getBoolean("pinchZoom", d.pinchZoom),
+            swipeGestures = prefs.getBoolean("swipeGestures", d.swipeGestures),
+            threeFingerSideways = prefs.getString("threeFingerSideways", null)
+                ?.let { name -> SideSwipe.entries.firstOrNull { it.name == name } } ?: d.threeFingerSideways,
             typingPreview = prefs.getBoolean("typingPreview", d.typingPreview),
             hideKeyboardOnEnter = prefs.getBoolean("hideKeyboardOnEnter", d.hideKeyboardOnEnter),
             haptics = prefs.getBoolean("haptics", d.haptics),
@@ -226,6 +245,9 @@ class Store(context: Context) {
             putBoolean("backButton", s.backButton)
             putBoolean("forwardButton", s.forwardButton)
             putBoolean("desktopButtons", s.desktopButtons)
+            putBoolean("pinchZoom", s.pinchZoom)
+            putBoolean("swipeGestures", s.swipeGestures)
+            putString("threeFingerSideways", s.threeFingerSideways.name)
             putBoolean("typingPreview", s.typingPreview)
             putBoolean("hideKeyboardOnEnter", s.hideKeyboardOnEnter)
             putBoolean("haptics", s.haptics)

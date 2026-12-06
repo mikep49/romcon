@@ -88,6 +88,8 @@ The PC reads its desktops from where Explorer keeps them in the registry and swi
 
 The PC tracks buttons and keys each phone holds down (MOUSE_BUTTON, KEY down/up) and releases them when the connection ends.
 
+The trackpad's multi-finger gestures need nothing of their own. Pinch to zoom is KEY down Ctrl, a SCROLL of whole notches (±120) for each step, then KEY up Ctrl. Switching apps is KEY down Alt, a KEY tap of Tab (with Shift to go back) for each step, then KEY up Alt when the fingers lift. Task View and Show desktop are KEY taps of Tab and D with Win, and switching desktops is SWITCH_DESKTOP. A SCROLL that travels by UDP still lands while Ctrl is down, since the PC holds datagrams back until it has the TCP frames sent before them, and the UDP_SYNC sent before KEY up lets it apply the last one first.
+
 ## UAC prompts
 
 While a phone is connected, the PC watches for UAC prompts (a `consent.exe` in the signed-in user's session). It sends UAC to every control connection after DESKTOPS, and to every media link after its first MEDIA, then again whenever a prompt opens, changes or closes. The phone shows the prompt as a dialog while the app is open and connected to that PC, and otherwise as a notification from its media link:
