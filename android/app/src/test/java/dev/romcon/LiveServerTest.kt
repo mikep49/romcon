@@ -103,18 +103,34 @@ class LiveServerTest {
         paired.close()
 
         val session = RemoteSession.open(host, port, fingerprint)
-        session.hello("jvm-test", "JVM test", Proto.AUTH_TOKEN, welcome.token)
+        assertTrue("PC shares its clipboard", session.hello("jvm-test", "JVM test", Proto.AUTH_TOKEN, welcome.token).clipboard)
         val status = CountDownLatch(1)
         val closed = CountDownLatch(1)
         val udp = CountDownLatch(1)
+        val stored = LinkedBlockingQueue<Int>()
+        val copied = LinkedBlockingQueue<Pair<Int, String?>>()
         session.start(object : RemoteSession.Listener {
             override fun onStatus(pcPaused: Boolean) = status.countDown()
             override fun onUdp(active: Boolean) {
                 if (active) udp.countDown()
             }
+            override fun onClipboardStored(result: Int) {
+                stored.add(result)
+            }
+            override fun onClipboard(result: Int, text: String?) {
+                copied.add(result to text)
+            }
             override fun onClosed(error: RemoteException) = closed.countDown()
         })
         assertTrue("PC sent its status", status.await(3, TimeUnit.SECONDS))
+
+        // Text too long for one frame goes on the PC's clipboard and comes back the same. A dry-run PC keeps it to itself
+        // instead of using the real clipboard, and logs it as "clipboard set to".
+        val clip = "From the JVM ✓ 😀\n" + "line\n".repeat(4000)
+        assertTrue(session.putClipboard(clip))
+        assertEquals(Proto.CLIP_OK, stored.poll(5, TimeUnit.SECONDS))
+        session.getClipboard()
+        assertEquals(Proto.CLIP_OK to clip, copied.poll(5, TimeUnit.SECONDS))
         repeat(50) { session.move(2, -1) }
         session.scroll(-240, 0)
         session.button(Proto.BUTTON_LEFT, true)

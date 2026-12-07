@@ -3,8 +3,10 @@ package dev.romcon
 import dev.romcon.net.Desktops
 import dev.romcon.net.FrameBuilder
 import dev.romcon.net.MediaState
+import dev.romcon.net.Pieces
 import dev.romcon.net.Proto
 import dev.romcon.net.UacPrompt
+import dev.romcon.net.clipboardSetFrames
 import dev.romcon.net.readFrame
 import dev.romcon.net.sealDatagram
 import dev.romcon.net.verifyCode
@@ -125,6 +127,51 @@ class ProtocolTest {
         assertFalse(parse(9, Proto.UAC_ELSEWHERE, "Turn on the helper")!!.answerable)
         // State 0 means the prompt has gone.
         assertNull(parse(0, Proto.UAC_NONE, ""))
+    }
+
+    @Test
+    fun clipboardTextSplitsIntoPiecesAndComesBackWhole() {
+        // Three pieces, with a four-byte emoji across the first boundary: pieces split bytes, not characters.
+        val text = "a".repeat(Proto.CLIP_CHUNK - 2) + "😀" + "é\n".repeat(5000)
+        val frames = clipboardSetFrames(text)!!
+        assertEquals(3, frames.size)
+        val pieces = Pieces(Proto.MAX_CLIPBOARD_BYTES)
+        var whole: ByteArray? = null
+        frames.forEachIndexed { i, bytes ->
+            assertTrue(bytes.size - 2 <= Proto.MAX_FRAME)
+            val f = readFrame(ByteArrayInputStream(bytes))!!
+            assertEquals(Proto.CLIPBOARD_SET, f.type)
+            assertEquals(i, f.u16())
+            assertEquals(3, f.u16())
+            val piece = f.rest()
+            assertTrue(piece.size <= Proto.CLIP_CHUNK)
+            whole = pieces.add(i, 3, piece)
+            if (i < 2) assertNull(whole)
+        }
+        assertEquals(text, String(whole!!, Charsets.UTF_8))
+    }
+
+    @Test
+    fun clipboardTextHasALimit() {
+        assertEquals(1, clipboardSetFrames("")!!.size) // still one piece, with nothing in it
+        assertEquals(132, clipboardSetFrames("x".repeat(Proto.MAX_CLIPBOARD_BYTES))!!.size)
+        assertNull(clipboardSetFrames("x".repeat(Proto.MAX_CLIPBOARD_BYTES + 1)))
+    }
+
+    @Test
+    fun piecesOutOfTurnOrTooLargeAreDropped() {
+        val p = Pieces(10)
+        assertArrayEquals(ByteArray(0), p.add(0, 1, ByteArray(0)))
+        assertNull(p.add(0, 3, byteArrayOf(1)))
+        assertNull(p.add(2, 3, byteArrayOf(3))) // piece 1 never came
+        assertNull(p.add(1, 3, byteArrayOf(2))) // so the rest of that one is ignored
+        // A new piece 0 starts afresh.
+        assertNull(p.add(0, 2, byteArrayOf(1)))
+        assertArrayEquals(byteArrayOf(1, 2), p.add(1, 2, byteArrayOf(2)))
+        // More than 10 bytes in all.
+        assertNull(p.add(0, 2, ByteArray(6)))
+        assertNull(p.add(1, 2, ByteArray(6)))
+        assertArrayEquals(byteArrayOf(5), p.add(0, 1, byteArrayOf(5)))
     }
 
     @Test
