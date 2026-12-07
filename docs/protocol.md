@@ -38,7 +38,7 @@ The phone's first frame must be **HELLO**. The PC waits up to 120 s for it.
 | Type | Name | Payload |
 | --- | --- | --- |
 | `0x01` | HELLO | `u8 version (1)`, `str deviceId`, `str deviceName`, `u8 mode` (0 = token, 1 = PIN), `str secret`, then optionally `u8 role` (0 = control, 1 = media link) |
-| `0x81` | WELCOME | `str pcName`, `str token`, then optionally `u8 features` (bit 0: the PC offers media links). The token is non-empty only after PIN pairing; the phone stores it. |
+| `0x81` | WELCOME | `str pcName`, `str token`, then optionally `u8 features` (bit 0: the PC offers media links; bit 1: it shares its clipboard). The token is non-empty only after PIN pairing; the phone stores it. |
 | `0x82` | REJECTED | `u8 code`, `str message`, then the PC closes the connection |
 
 Rejection codes: 1 version mismatch, 2 not paired (unknown device or token), 3 wrong PIN, 4 pairing not open, 5 too many wrong PINs (pairing closed).
@@ -62,6 +62,8 @@ Phone to PC:
 | `0x20` | TEXT | `str text`: typed as Unicode; `\n` is Enter, `\t` Tab, `\b` Backspace |
 | `0x21` | KEY | `u16 virtualKey` (Windows VK code), `u8 action` (0 up, 1 down, 2 tap), `u8 mods` (tap only) |
 | `0x22` | CHAR_WITH_MODS | `u8 mods`, `u16 utf16char`: the PC finds the key for the character on its current layout and taps it with the modifiers |
+| `0x23` | CLIPBOARD_SET | A piece of text for the PC's clipboard: see *Clipboard* |
+| `0x24` | CLIPBOARD_GET | none. The PC answers CLIPBOARD: see *Clipboard* |
 | `0x30` | COMMAND | `u8 command` (1 = lock the workstation) |
 | `0x31` | SWITCH_DESKTOP | `u8 index`: show that virtual desktop, 0 being the first |
 | `0x32` | UAC_ANSWER | `u32 id`, `u8 allow` (1 Yes, 0 No): see *UAC prompts* |
@@ -81,6 +83,8 @@ PC to phone:
 | `0x88` | MEDIA_ART | A piece of the artwork: see *Media link* |
 | `0x89` | DESKTOPS | `u8 count`, `u8 current` (0 is the first). The PC's virtual desktops, sent after STATUS and whenever one is added, removed or shown. A PC that predates it never sends it, and the phone takes that as one desktop. |
 | `0x8A` | UAC | `u32 id`, `u8 state`, `str text`: see *UAC prompts* |
+| `0x8B` | CLIPBOARD | The text on the PC's clipboard, or why there's none: see *Clipboard* |
+| `0x8C` | CLIPBOARD_STORED | `u8 result`: how a CLIPBOARD_SET went. See *Clipboard* |
 
 Receivers ignore frame types they don't know, so either side can add messages without breaking the other.
 
@@ -89,6 +93,34 @@ The PC reads its desktops from where Explorer keeps them in the registry and swi
 The PC tracks buttons and keys each phone holds down (MOUSE_BUTTON, KEY down/up) and releases them when the connection ends.
 
 The trackpad's multi-finger gestures need nothing of their own. Pinch to zoom is KEY down Ctrl, a SCROLL of whole notches (±120) for each step, then KEY up Ctrl. Switching apps is KEY down Alt, a KEY tap of Tab (with Shift to go back) for each step, then KEY up Alt when the fingers lift. Task View and Show desktop are KEY taps of Tab and D with Win, and switching desktops is SWITCH_DESKTOP. A SCROLL that travels by UDP still lands while Ctrl is down, since the PC holds datagrams back until it has the TCP frames sent before them, and the UDP_SYNC sent before KEY up lets it apply the last one first.
+
+## Clipboard
+
+The phone can put text on the PC's clipboard and copy the text on it. It only does so with a PC whose WELCOME has the clipboard feature bit, since an older one would never answer. Both go over a control connection; a media link ignores them.
+
+Text travels as UTF-8 with `\n` line ends, in pieces, since it may be longer than a frame:
+
+```
+u16 index        0, 1, 2, ...
+u16 count        how many pieces the text takes; an empty text is one empty piece
+...              up to 8000 bytes of the text. A piece may end partway through a character.
+```
+
+A text is at most 1 MiB (1,048,576 bytes) of UTF-8.
+
+**Phone to PC.** CLIPBOARD_SET is one such piece. Once the PC has the last piece it puts the text on its clipboard (an empty text clears it) and answers CLIPBOARD_STORED. Piece 0 starts a new text; a piece out of turn drops the text it belongs to, and gets no answer. The PC handles the text before the frame that follows it, so a Ctrl+V sent straight after pastes it.
+
+**PC to phone.** CLIPBOARD_GET asks for the text on the PC's clipboard. The PC answers with CLIPBOARD frames, each one `u8 result` followed by a piece. For any result but 0 there's a single empty piece (0 of 1).
+
+| Result | |
+| --- | --- |
+| 0 | Done. For CLIPBOARD, the text follows. |
+| 1 | The clipboard holds no text: it's empty, or has a picture or files. |
+| 2 | The PC couldn't open the clipboard, usually because another program kept it open. |
+| 3 | The text is over 1 MiB. |
+| 4 | Remote control is paused on the PC, so it did nothing. |
+
+A Windows PC turns `\n` into `\r\n` when it sets its clipboard and back when it reads it. A Linux PC uses the X11 clipboard, which on Wayland is Xwayland's: the compositor keeps that in step with the Wayland clipboard. The PC logs each time a phone sets or reads its clipboard, but not the text.
 
 ## UAC prompts
 

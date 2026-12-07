@@ -61,11 +61,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -114,6 +118,7 @@ import dev.romcon.net.Desktops
 import dev.romcon.net.FailKind
 import dev.romcon.net.Proto
 import dev.romcon.net.UacPrompt
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -126,6 +131,18 @@ fun ControlScreen(vm: AppViewModel) {
     var keysTab by rememberSaveable { mutableIntStateOf(0) }
     var textDialog by rememberSaveable { mutableStateOf(false) }
     val imeVisible = WindowInsets.isImeVisible
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(vm) {
+        vm.notices.collect { notice ->
+            // The newest replaces whatever is showing, rather than waiting its turn.
+            snackbar.currentSnackbarData?.dismiss()
+            launch {
+                val result = snackbar.showSnackbar(notice.text, actionLabel = if (notice.offerPaste) "Paste" else null)
+                if (result == SnackbarResult.ActionPerformed) vm.pasteOnPc()
+            }
+        }
+    }
 
     val onBack: () -> Unit = {
         if (keysOpen) keysOpen = false else vm.back()
@@ -187,6 +204,7 @@ fun ControlScreen(vm: AppViewModel) {
             val desktops = (conn as? ConnState.Connected)?.desktops ?: Desktops.SINGLE
             Trackpad(settings, actions, Modifier.fillMaxSize(), desktops = desktops, onDesktop = vm::switchDesktop)
             ConnectionOverlay(conn, vm, Modifier.align(Alignment.Center))
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
 
         AnimatedVisibility(visible = imeVisible && settings.typingPreview, enter = expandVertically(), exit = shrinkVertically()) {
@@ -283,6 +301,10 @@ fun ControlScreen(vm: AppViewModel) {
                 vm.sendText(it)
                 textDialog = false
             },
+            onCopy = {
+                vm.copyToPc(it)
+                textDialog = false
+            },
             onDismiss = { textDialog = false },
         )
     }
@@ -324,6 +346,11 @@ private fun ControlTopBar(conn: ConnState, vm: AppViewModel, lockButton: Boolean
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Send text…") }, onClick = { menu = false; onSendText() })
+                DropdownMenuItem(
+                    text = { Text("Copy PC clipboard") },
+                    onClick = { menu = false; vm.copyFromPc() },
+                    enabled = conn is ConnState.Connected,
+                )
                 DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; vm.openSettings() })
                 DropdownMenuItem(text = { Text("Disconnect") }, onClick = { menu = false; vm.disconnect() })
             }
@@ -725,7 +752,7 @@ private fun UacDialog(prompt: UacPrompt, pcName: String, onAnswer: (Boolean) -> 
 }
 
 @Composable
-private fun SendTextDialog(onSend: (String) -> Unit, onDismiss: () -> Unit) {
+private fun SendTextDialog(onSend: (String) -> Unit, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     var enter by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
@@ -734,7 +761,8 @@ private fun SendTextDialog(onSend: (String) -> Unit, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Typed on the PC wherever the cursor is. Good for links, long text, or pasting from the phone.",
+                    "Send types it on the PC wherever the cursor is. Good for links, long text, or pasting from the phone. " +
+                        "Copy to PC puts it on the PC's clipboard instead, to paste there yourself.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -755,7 +783,11 @@ private fun SendTextDialog(onSend: (String) -> Unit, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSend(if (enter) text + "\n" else text) }, enabled = text.isNotEmpty()) { Text("Send") }
+            Row {
+                // Enter afterwards is for typing; the clipboard gets the text as it is.
+                TextButton(onClick = { onCopy(text) }, enabled = text.isNotEmpty()) { Text("Copy to PC") }
+                TextButton(onClick = { onSend(if (enter) text + "\n" else text) }, enabled = text.isNotEmpty()) { Text("Send") }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

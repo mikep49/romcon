@@ -2,7 +2,10 @@ package dev.romcon
 
 import android.app.Application
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,8 +47,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,6 +77,7 @@ sealed interface ConnState {
      * [udp] is true while pointer movement is going over UDP; it starts on TCP and switches once the PC confirms.
      * [desktops] are the PC's virtual desktops, as it last reported them.
      * [uac] is a UAC prompt open on the PC that the phone should show, if any.
+     * [clipboard] is true when the PC's RomCon is new enough to share its clipboard.
      */
     data class Connected(
         val pc: SavedPc,
@@ -78,6 +85,7 @@ sealed interface ConnState {
         val udp: Boolean = false,
         val desktops: Desktops = Desktops.SINGLE,
         val uac: UacPrompt? = null,
+        val clipboard: Boolean = false,
     ) : ConnState
 
     /** Needs the user: the PC forgot this phone, its identity changed, or versions don't match. */
@@ -97,6 +105,9 @@ data class PairingUi(
 )
 
 data class FoundPc(val pc: DiscoveredPc, val seenAt: Long)
+
+/** A short message for the control screen. [offerPaste] adds a button that pastes on the PC, for text just put on its clipboard. */
+data class Notice(val text: String, val offerPaste: Boolean = false)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
@@ -159,6 +170,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _update = MutableStateFlow(UpdateStatus())
     val update: StateFlow<UpdateStatus> = _update.asStateFlow()
+
+    private val _notices = MutableSharedFlow<Notice>(extraBufferCapacity = 8)
+
+    /** Messages for the control screen to show briefly, such as how a clipboard request went. */
+    val notices: SharedFlow<Notice> = _notices.asSharedFlow()
 
     /** The user put off the update offered on the home screen; Settings still offers it. */
     var updateBannerDismissed by mutableStateOf(false)
@@ -405,7 +421,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             session = s
             attempt = 0
             lastError = null
-            _conn.value = ConnState.Connected(pc, pcPaused = false)
+            _conn.value = ConnState.Connected(pc, pcPaused = false, clipboard = s.welcome?.clipboard == true)
             MediaLink.controlling = pc.fingerprint
             val error = try {
                 awaitClose(s)
@@ -449,6 +465,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
             override fun onUdp(active: Boolean) {
                 if (session === s) _conn.update { if (it is ConnState.Connected) it.copy(udp = active) else it }
+            }
+
+            override fun onClipboard(result: Int, text: String?) {
+                if (session === s) viewModelScope.launch { clipboardArrived(result, text) }
+            }
+
+            override fun onClipboardStored(result: Int) {
+                if (session !== s) return
+                val pc = (_conn.value as? ConnState.Connected)?.pc?.name ?: return
+                notice(
+                    if (result == Proto.CLIP_OK) Notice("Copied to $pc's clipboard", offerPaste = true) else Notice(clipboardProblem(result, pc)),
+                )
             }
 
             override fun onClosed(error: RemoteException) {
@@ -718,6 +746,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = session ?: return
         s.text(text)
         mirror { it.insert(text) }
+    }
+
+    // ---------- Clipboard ----------
+
+    /** The connection, if it's up and its PC can share its clipboard. Otherwise says why not and returns null. */
+    private fun clipboardSession(): RemoteSession? {
+        val connected = _conn.value as? ConnState.Connected ?: return null
+        if (!connected.clipboard) {
+            notice(Notice("Update RomCon on ${connected.pc.name} to share its clipboard."))
+            return null
+        }
+        return session
+    }
+
+    /** Puts [text] on the PC's clipboard, to paste there later. The PC's answer shows as a [Notice]. */
+    fun copyToPc(text: String) {
+        val s = clipboardSession() ?: return
+        if (!s.putClipboard(text)) notice(Notice("That's too long for the PC's clipboard. It takes up to 1 MB of text."))
+    }
+
+    /** Ctrl+V on the PC, after [copyToPc]. */
+    fun pasteOnPc() = shortcut(Vk.letter('V'), Proto.MOD_CTRL)
+
+    /** Copies the text on the PC's clipboard to the phone's. */
+    fun copyFromPc() {
+        clipboardSession()?.getClipboard()
+    }
+
+    private fun clipboardArrived(result: Int, text: String?) {
+        val pc = (_conn.value as? ConnState.Connected)?.pc?.name ?: return
+        if (result != Proto.CLIP_OK || text == null) {
+            notice(Notice(clipboardProblem(result, pc)))
+            return
+        }
+        val app = getApplication<Application>()
+        app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(pc, text))
+        // From Android 13, Android shows what was copied itself.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) notice(Notice("Copied from $pc's clipboard"))
+    }
+
+    private fun clipboardProblem(result: Int, pc: String): String = when (result) {
+        Proto.CLIP_NO_TEXT -> "There's no text on $pc's clipboard."
+        Proto.CLIP_TOO_LARGE -> "That's too much text. The clipboard can share up to 1 MB."
+        Proto.CLIP_PAUSED -> "Remote control is paused on $pc."
+        else -> "Couldn't use $pc's clipboard. Another program may have it open; try again."
+    }
+
+    private fun notice(notice: Notice) {
+        _notices.tryEmit(notice)
     }
 
     /** Text from the phone keyboard. With a modifier latched, each character becomes a shortcut instead. */

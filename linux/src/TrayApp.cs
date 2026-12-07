@@ -45,7 +45,9 @@ namespace RomCon
             Startup.Settle(config);
             var certificate = Identity.LoadOrCreate(config.Dir);
             injector = new InputInjector(options.DryRun, config);
-            server = new RemoteServer(config, certificate, injector, new MediaWatcher(options.DryRun));
+            // The window exists from just below until RomCon exits, shown or not, and its clipboard is the desktop's.
+            server = new RemoteServer(config, certificate, injector, new MediaWatcher(options.DryRun),
+                new PcClipboard(options.DryRun, () => window?.Clipboard));
             notifier = new Notifier(Startup.NotificationIcon(config));
 
             byte[] png = Startup.Resource("RomCon.icon.png");

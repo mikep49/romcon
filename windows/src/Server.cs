@@ -33,6 +33,9 @@ namespace RomCon
         /// <summary>Set once the phone asks to send pointer movement over UDP.</summary>
         public volatile PointerChannel Pointer;
 
+        /// <summary>Text for the clipboard that's still arriving in pieces.</summary>
+        public readonly ClipboardUpload Upload = new ClipboardUpload();
+
         // Pointer movement that came by UDP ahead of a click or key still on its way over TCP waits here,
         // so input is applied in the order the phone sent it.
         sealed class Held
@@ -142,6 +145,7 @@ namespace RomCon
         readonly MediaWatcher media;
         readonly VirtualDesktops desktops;
         readonly UacWatcher uac;
+        readonly PcClipboard clipboard;
         readonly object uacSend = new object();
         readonly object uacWatch = new object();
         readonly List<ClientSession> sessions = new List<ClientSession>();
@@ -165,12 +169,13 @@ namespace RomCon
         public event Action Changed;
         public event Action<ClientSession> Connected;
 
-        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media, UacWatcher uac)
+        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media, UacWatcher uac, PcClipboard clipboard)
         {
             this.config = config;
             this.certificate = certificate;
             this.injector = injector;
             this.media = media;
+            this.clipboard = clipboard;
             Fingerprint = Identity.Fingerprint(certificate);
             VerifyCode = Identity.VerifyCode(Fingerprint);
             Pairing.Changed += () => Changed?.Invoke();
@@ -409,7 +414,7 @@ namespace RomCon
                         // A phone pairing with a PIN is at the app's pairing screen, about to control the PC.
                         MediaOnly = role == Proto.RoleMedia && mode == Proto.AuthToken,
                     };
-                    session.Send(new FrameBuilder(Proto.Welcome).Str(config.ServerName).Str(token).U8(Proto.FeatureMedia).Build());
+                    session.Send(new FrameBuilder(Proto.Welcome).Str(config.ServerName).Str(token).U8(Proto.FeatureMedia | Proto.FeatureClipboard).Build());
                     if (session.MediaOnly)
                     {
                         BeginMediaLink(session);
@@ -529,6 +534,18 @@ namespace RomCon
                 s.Pointer?.WaitFor(f.U64(), UdpSyncWaitMs);
                 return;
             }
+            // Answered even while paused, so the phone can say why nothing happened. Handled before the next frame, so a
+            // paste the phone sends straight after its text finds that text on the clipboard.
+            if (f.Type == Proto.ClipboardSet)
+            {
+                ReceiveClipboard(s, f);
+                return;
+            }
+            if (f.Type == Proto.ClipboardGet)
+            {
+                SendClipboard(s);
+                return;
+            }
             if (paused) return;
 
             switch (f.Type)
@@ -583,6 +600,24 @@ namespace RomCon
             if (paused) return;
             if (type == Proto.MouseMove) injector.Move(a, b);
             else injector.Wheel(a, b);
+        }
+
+        // ---------- Clipboard ----------
+
+        void ReceiveClipboard(ClientSession s, Frame f)
+        {
+            if (!s.Upload.Add(f, out string text)) return; // more pieces to come
+            byte result = paused ? Proto.ClipPaused : text == null ? Proto.ClipTooLarge : clipboard.Set(text);
+            if (result == Proto.ClipOk) Log.Info(s.DeviceName + " put text on the clipboard.");
+            s.Send(new FrameBuilder(Proto.ClipboardStored).U8(result).Build());
+        }
+
+        void SendClipboard(ClientSession s)
+        {
+            string text = null;
+            byte result = paused ? Proto.ClipPaused : clipboard.Get(out text);
+            if (result == Proto.ClipOk) Log.Info(s.DeviceName + " copied the clipboard to the phone.");
+            foreach (byte[] frame in ClipboardFrames.Reply(result, text)) s.Send(frame);
         }
 
         // ---------- Virtual desktops ----------

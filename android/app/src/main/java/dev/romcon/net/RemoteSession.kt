@@ -2,7 +2,6 @@ package dev.romcon.net
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -34,6 +33,9 @@ class RemoteException(val kind: FailKind, message: String, cause: Throwable? = n
 data class Welcome(val serverName: String, val token: String, val features: Int = 0) {
     /** The PC can say what's playing on it (see [Proto.ROLE_MEDIA]). */
     val media: Boolean get() = features and Proto.FEATURE_MEDIA != 0
+
+    /** The PC can put text on its clipboard and send what's on it ([RemoteSession.putClipboard], [RemoteSession.getClipboard]). */
+    val clipboard: Boolean get() = features and Proto.FEATURE_CLIPBOARD != 0
 }
 
 /**
@@ -77,6 +79,12 @@ class RemoteSession private constructor(
         /** On a media link: the JPEG artwork for the [MediaState] with this [artId] arrived. */
         fun onArt(artId: Int, jpeg: ByteArray) {}
 
+        /** The PC answered [getClipboard]: [Proto.CLIP_OK] with its [text], or why there's none (text null). */
+        fun onClipboard(result: Int, text: String?) {}
+
+        /** The PC answered [putClipboard]: [Proto.CLIP_OK] once the text is on its clipboard, or why it isn't. */
+        fun onClipboardStored(result: Int) {}
+
         /** The connection died on its own (not through [close]). */
         fun onClosed(error: RemoteException)
     }
@@ -102,10 +110,14 @@ class RemoteSession private constructor(
     @Volatile var lastHeard = System.nanoTime()
         private set
 
-    // Artwork being put together from MEDIA_ART frames. Only the reader thread uses these.
+    /** What the PC said when signing in, once [hello] succeeds. */
+    @Volatile var welcome: Welcome? = null
+        private set
+
+    // Artwork and clipboard text being put together from their pieces. Only the reader thread uses these.
     private var artId = 0
-    private var artNext = -1
-    private val art = ByteArrayOutputStream()
+    private val art = Pieces(Proto.MAX_ART_BYTES)
+    private val clip = Pieces(Proto.MAX_CLIPBOARD_BYTES)
 
     @Volatile private var pointer: PointerChannel? = null
     private val udpRequested = AtomicBoolean(false)
@@ -261,7 +273,7 @@ class RemoteSession private constructor(
             socket.outputStream.flush()
             val reply = readFrame(input) ?: throw RemoteException(FailKind.CLOSED, "The PC closed the connection.")
             return when (reply.type) {
-                Proto.WELCOME -> Welcome(reply.str(), reply.str(), if (reply.hasMore) reply.u8() else 0)
+                Proto.WELCOME -> Welcome(reply.str(), reply.str(), if (reply.hasMore) reply.u8() else 0).also { welcome = it }
                 Proto.REJECTED -> {
                     val code = reply.u8()
                     val message = reply.str()
@@ -325,6 +337,19 @@ class RemoteSession private constructor(
 
     /** One of [Proto.MEDIA_PLAY] and its neighbours. The PC only carries these out on a media link. */
     fun mediaCommand(command: Int, value: Int = 0) = raw(FrameBuilder(Proto.MEDIA_COMMAND).u8(command).u32(value))
+
+    /**
+     * Puts [text] on the PC's clipboard; [Listener.onClipboardStored] says how it went. Returns false, sending nothing, for a
+     * text over [Proto.MAX_CLIPBOARD_BYTES]. Only for a PC whose [Welcome.clipboard] is set: an older one wouldn't answer.
+     */
+    fun putClipboard(text: String): Boolean {
+        val frames = clipboardSetFrames(text) ?: return false
+        frames.forEach { offer(Out.Raw(it)) }
+        return true
+    }
+
+    /** Asks for the text on the PC's clipboard, which arrives in [Listener.onClipboard]. Only for a [Welcome.clipboard] PC. */
+    fun getClipboard() = raw(FrameBuilder(Proto.CLIPBOARD_GET))
 
     /** Asks the PC to answer now; [lastHeard] moves on when it does. */
     fun ping() = raw(FrameBuilder(Proto.PING))
@@ -551,6 +576,8 @@ class RemoteSession private constructor(
                     Proto.UAC -> listener?.onUac(UacPrompt.parse(frame))
                     Proto.MEDIA -> listener?.onMedia(MediaState.parse(frame))
                     Proto.MEDIA_ART -> collectArt(frame)
+                    Proto.CLIPBOARD -> collectClipboard(frame)
+                    Proto.CLIPBOARD_STORED -> listener?.onClipboardStored(frame.u8())
                 }
             }
         } catch (e: SocketTimeoutException) {
@@ -565,25 +592,25 @@ class RemoteSession private constructor(
         val id = frame.u32()
         val index = frame.u16()
         val count = frame.u16()
-        if (index == 0) {
-            artId = id
-            artNext = 0
-            art.reset()
-        }
-        if (id != artId || index != artNext) {
-            artNext = -1
+        if (index == 0) artId = id
+        if (id != artId) {
+            art.drop()
             return
         }
-        art.write(frame.rest())
-        artNext++
-        if (art.size() > Proto.MAX_ART_BYTES) {
-            artNext = -1
-            art.reset()
-        } else if (artNext == count) {
-            listener?.onArt(id, art.toByteArray())
-            artNext = -1
-            art.reset()
+        art.add(index, count, frame.rest())?.let { listener?.onArt(id, it) }
+    }
+
+    /** The text of a CLIPBOARD answer arrives in pieces like artwork. Any result but OK comes as one empty piece. */
+    private fun collectClipboard(frame: Frame) {
+        val result = frame.u8()
+        val index = frame.u16()
+        val count = frame.u16()
+        if (result != Proto.CLIP_OK) {
+            clip.drop()
+            listener?.onClipboard(result, null)
+            return
         }
+        clip.add(index, count, frame.rest())?.let { listener?.onClipboard(Proto.CLIP_OK, String(it, Charsets.UTF_8)) }
     }
 
     /**

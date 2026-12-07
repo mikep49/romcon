@@ -29,6 +29,8 @@ object Proto {
     const val TEXT = 0x20
     const val KEY = 0x21
     const val CHAR_WITH_MODS = 0x22
+    const val CLIPBOARD_SET = 0x23
+    const val CLIPBOARD_GET = 0x24
     const val COMMAND = 0x30
     const val SWITCH_DESKTOP = 0x31
     const val UAC_ANSWER = 0x32
@@ -45,6 +47,8 @@ object Proto {
     const val MEDIA_ART = 0x88
     const val DESKTOPS = 0x89
     const val UAC = 0x8A
+    const val CLIPBOARD = 0x8B
+    const val CLIPBOARD_STORED = 0x8C
 
     // A datagram is [u32 channel id][u64 counter][AES-256-GCM ciphertext][16-byte tag].
     const val UDP_KEY_SIZE = 32
@@ -60,6 +64,7 @@ object Proto {
 
     // WELCOME feature bits.
     const val FEATURE_MEDIA = 1
+    const val FEATURE_CLIPBOARD = 2
 
     const val REJECT_VERSION = 1
     const val REJECT_NOT_PAIRED = 2
@@ -106,6 +111,17 @@ object Proto {
     /** The most artwork the phone accepts, however many MEDIA_ART frames it arrives in. */
     const val MAX_ART_BYTES = 256 * 1024
 
+    /** Clipboard text crosses as UTF-8 in pieces of at most this many bytes each way (see the Windows app's ClipboardFrames). */
+    const val CLIP_CHUNK = 8000
+    const val MAX_CLIPBOARD_BYTES = 1024 * 1024
+
+    // How a clipboard request went, in CLIPBOARD and CLIPBOARD_STORED.
+    const val CLIP_OK = 0
+    const val CLIP_NO_TEXT = 1
+    const val CLIP_FAILED = 2
+    const val CLIP_TOO_LARGE = 3
+    const val CLIP_PAUSED = 4
+
     const val BUTTON_LEFT = 0
     const val BUTTON_RIGHT = 1
     const val BUTTON_MIDDLE = 2
@@ -138,6 +154,8 @@ class FrameBuilder(type: Int) {
     fun u64(v: Long) = apply {
         for (shift in 56 downTo 0 step 8) out.write((v ushr shift).toInt() and 0xFF)
     }
+
+    fun bytes(b: ByteArray) = apply { out.write(b) }
 
     fun str(s: String) = apply {
         val b = s.toByteArray(Charsets.UTF_8)
@@ -257,6 +275,49 @@ data class UacPrompt(val id: Int, val state: Int, val text: String) {
             val text = f.str()
             return if (state == Proto.UAC_NONE) null else UacPrompt(id, state, text)
         }
+    }
+}
+
+/**
+ * Puts something sent as numbered pieces (0, 1, 2, ... of a count) back together: MEDIA_ART artwork, CLIPBOARD text. Piece 0
+ * starts afresh. A piece out of turn, or one that takes the whole past [maxBytes], drops what was collected, and the rest of
+ * it is ignored until a new piece 0.
+ */
+class Pieces(private val maxBytes: Int) {
+    private val buffer = ByteArrayOutputStream()
+    private var next = -1
+
+    /** Takes piece [index] of [count]. Returns the whole once its last piece is in, otherwise null. */
+    fun add(index: Int, count: Int, piece: ByteArray): ByteArray? {
+        if (index == 0) {
+            next = 0
+            buffer.reset()
+        }
+        if (index != next || index >= count) return drop()
+        buffer.write(piece)
+        next++
+        if (buffer.size() > maxBytes) return drop()
+        if (next < count) return null
+        return buffer.toByteArray().also { drop() }
+    }
+
+    /** Forgets what was collected. */
+    fun drop(): ByteArray? {
+        next = -1
+        buffer.reset()
+        return null
+    }
+}
+
+/** The CLIPBOARD_SET frames that put [text] on the PC's clipboard, or null for a text over [Proto.MAX_CLIPBOARD_BYTES]. */
+fun clipboardSetFrames(text: String): List<ByteArray>? {
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (bytes.size > Proto.MAX_CLIPBOARD_BYTES) return null
+    val count = maxOf(1, (bytes.size + Proto.CLIP_CHUNK - 1) / Proto.CLIP_CHUNK)
+    return List(count) { i ->
+        val from = i * Proto.CLIP_CHUNK
+        val piece = bytes.copyOfRange(from, minOf(bytes.size, from + Proto.CLIP_CHUNK))
+        FrameBuilder(Proto.CLIPBOARD_SET).u16(i).u16(count).bytes(piece).build()
     }
 }
 

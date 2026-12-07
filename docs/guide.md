@@ -54,7 +54,8 @@ Everything the [README](../README.md) leaves out.
 - Ctrl, Alt, Shift and Win latches: tap one for the next key, long-press to lock it.
 - Keys panel: Esc, Tab, arrows (hold to repeat), Home/End, PgUp/PgDn, Delete, F1–F12, media and volume keys.
 - Shortcuts: copy, paste, undo, Alt+Tab (tap again to move through windows), Task View, Show desktop, Task Manager, close window, snip, and more.
-- *Send text* types a whole block at once (links, passwords, pasted text).
+- *Send text* types a whole block at once (links, passwords, pasted text). Its *Copy to PC* button puts the text on the PC's clipboard instead, to paste there yourself; the message that follows has a *Paste* button that presses Ctrl+V on the PC.
+- *Copy PC clipboard*, in the menu at the top right, copies the text on the PC's clipboard to the phone's. The PC notes each of these in its activity log, without the text. Both need a RomCon on the PC that has them; the phone tells you when it doesn't.
 - A hardware keyboard paired to the phone works too.
 
 ### Media controls on the lock screen
