@@ -8,7 +8,7 @@
     <AssemblyName>RomCon</AssemblyName>
     <RootNamespace>RomCon</RootNamespace>
     <!-- Keep in step with the Windows app's AssemblyVersion and the Android app's versionName. -->
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <Product>RomCon</Product>
     <Description>Control this PC from your Android phone</Description>
     <LangVersion>latest</LangVersion>
