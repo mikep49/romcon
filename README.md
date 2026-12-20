@@ -29,7 +29,7 @@ RomCon is an app for the PC and one for the phone:
 - **Clipboard.** Put text from the phone on the PC's clipboard, or copy the PC's clipboard to the phone.
 - **Media and system.** Play/pause, volume, switch app, show desktop and lock the PC.
 - **Media controls on the lock screen.** While the PC is playing something, the phone shows what it is, with play/pause, 10-second back and forward buttons where supported, and the PC's volume, without unlocking it or opening the app.
-- **A bar you choose.** Put up to five buttons you use most under the trackpad, including your own: pick the hotkey a button presses (Alt+Space for your launcher, say), or a few in a row with a wait between them, and give it an icon or a picture.
+- **A bar you choose.** Put up to five buttons you use most under the trackpad, and up to fifteen more in a folder that opens above it. They can include your own: pick the hotkey a button presses (Alt+Space for your launcher, say), or a few in a row with a wait between them, and give it an icon or a picture.
 - **Finds your PC.** A PC on the same Wi-Fi shows up by itself. Over Tailscale, add it by address.
 - **Private.** A phone has to be paired with a PIN shown on the PC, and everything it sends is encrypted.
 - **Keeps itself up to date.** Both apps tell you when a new version is out and install it for you.

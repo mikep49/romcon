@@ -589,7 +589,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         shortcutDraft = shortcutDraft?.let { it.copy(shortcut = transform(it.shortcut)) }
     }
 
-    /** Saves the shortcut being edited. A new one also goes on the bar when there's room. */
+    /**
+     * Saves the shortcut being edited. A new one also goes on the bar when there's room, or else in the folder
+     * when Folder is on the bar and has room.
+     */
     fun saveDraft() {
         val draft = shortcutDraft ?: return
         if (!draft.shortcut.ready) return
@@ -598,8 +601,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (s.shortcut(saved.id) != null) {
                 s.copy(shortcuts = s.shortcuts.map { if (it.id == saved.id) saved else it })
             } else {
-                val bar = if (s.bottomBar.size < BarItem.MAX) s.bottomBar + BarItem.Custom(saved.id) else s.bottomBar
-                s.copy(shortcuts = s.shortcuts + saved, bottomBar = bar)
+                val item = BarItem.Custom(saved.id)
+                val added = s.copy(shortcuts = s.shortcuts + saved)
+                when {
+                    s.bottomBar.size < BarItem.MAX -> added.copy(bottomBar = s.bottomBar + item)
+                    s.hasFolder && s.folder.size < BarItem.FOLDER_MAX -> added.copy(folder = s.folder + item)
+                    else -> added
+                }
             }
         }
         closeShortcutEditor()
@@ -608,9 +616,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteDraft() {
         val id = shortcutDraft?.shortcut?.id ?: return
         updateSettings { s ->
-            // The bar always keeps a button, so taking off its last one brings back the default.
-            val bar = s.bottomBar.filterNot { it == BarItem.Custom(id) }.ifEmpty { BarItem.DEFAULT }
-            s.copy(shortcuts = s.shortcuts.filterNot { it.id == id }, bottomBar = bar)
+            val item = BarItem.Custom(id)
+            // The bar always keeps a button, so taking off its last one brings back the default,
+            // and a button that brings back leaves the folder.
+            val bar = s.bottomBar.filterNot { it == item }.ifEmpty { BarItem.DEFAULT }
+            s.copy(shortcuts = s.shortcuts.filterNot { it.id == id }, bottomBar = bar, folder = s.folder.filterNot { it == item || it in bar })
         }
         closeShortcutEditor()
     }

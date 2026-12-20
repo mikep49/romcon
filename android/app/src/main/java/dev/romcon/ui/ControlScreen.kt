@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.romcon.AppViewModel
 import dev.romcon.ConnState
+import dev.romcon.SettingsPage
 import dev.romcon.data.BarButton
 import dev.romcon.data.CustomShortcut
 import dev.romcon.input.Feel
@@ -129,6 +130,7 @@ fun ControlScreen(vm: AppViewModel) {
     val keyboard = remember { KeyboardController() }
     var keysOpen by rememberSaveable { mutableStateOf(false) }
     var keysTab by rememberSaveable { mutableIntStateOf(0) }
+    var folderOpen by rememberSaveable { mutableStateOf(false) }
     var textDialog by rememberSaveable { mutableStateOf(false) }
     val imeVisible = WindowInsets.isImeVisible
     val snackbar = remember { SnackbarHostState() }
@@ -144,10 +146,16 @@ fun ControlScreen(vm: AppViewModel) {
         }
     }
 
+    // Folder only opens from the bar, so it's closed while it isn't there.
+    val trayOpen = folderOpen && settings.hasFolder
     val onBack: () -> Unit = {
-        if (keysOpen) keysOpen = false else vm.back()
+        when {
+            keysOpen -> keysOpen = false
+            trayOpen -> folderOpen = false
+            else -> vm.back()
+        }
     }
-    BackHandler(enabled = keysOpen, onBack = onBack)
+    BackHandler(enabled = keysOpen || trayOpen, onBack = onBack)
 
     DisposableEffect(settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn
@@ -219,8 +227,16 @@ fun ControlScreen(vm: AppViewModel) {
         val onShortcuts = keysOpen && keysTab == SHORTCUTS_TAB
         val onMedia = keysOpen && keysTab == MEDIA_TAB
         val onKeys = keysOpen && !onShortcuts && !onMedia
+        // One panel at a time: the keys panel and the folder's tray would leave little of the trackpad between them.
+        val openKeys: (Int) -> Unit = { tab ->
+            keysTab = tab
+            keysOpen = true
+            folderOpen = false
+        }
         BottomBar(
             items = settings.bottomBar,
+            folder = settings.folder,
+            folderOpen = trayOpen,
             shortcuts = settings.shortcuts,
             running = vm.runningShortcut,
             selected = { button ->
@@ -229,29 +245,23 @@ fun ControlScreen(vm: AppViewModel) {
                     BarButton.SHORTCUTS -> onShortcuts
                     BarButton.MEDIA -> onMedia
                     BarButton.KEYS -> onKeys
+                    BarButton.FOLDER -> trayOpen
                     else -> false
                 }
             },
             onPress = { button ->
                 when (button) {
                     BarButton.KEYBOARD -> if (imeVisible) keyboard.hide() else keyboard.show()
-                    BarButton.SHORTCUTS -> if (onShortcuts) {
-                        keysOpen = false
-                    } else {
-                        keysTab = SHORTCUTS_TAB
-                        keysOpen = true
-                    }
-                    BarButton.MEDIA -> if (onMedia) {
-                        keysOpen = false
-                    } else {
-                        keysTab = MEDIA_TAB
-                        keysOpen = true
-                    }
+                    BarButton.SHORTCUTS -> if (onShortcuts) keysOpen = false else openKeys(SHORTCUTS_TAB)
+                    BarButton.MEDIA -> if (onMedia) keysOpen = false else openKeys(MEDIA_TAB)
                     BarButton.KEYS -> if (onKeys) {
                         keysOpen = false
                     } else {
-                        if (keysTab == SHORTCUTS_TAB || keysTab == MEDIA_TAB) keysTab = 0
-                        keysOpen = true
+                        openKeys(if (keysTab == SHORTCUTS_TAB || keysTab == MEDIA_TAB) 0 else keysTab)
+                    }
+                    BarButton.FOLDER -> {
+                        folderOpen = !trayOpen
+                        if (folderOpen) keysOpen = false
                     }
                     BarButton.SEND_TEXT -> textDialog = true
                     else -> {
@@ -274,6 +284,10 @@ fun ControlScreen(vm: AppViewModel) {
                     },
                 )
                 actions.button(button, down)
+            },
+            onFillFolder = {
+                vm.openSettings()
+                vm.openSettingsPage(SettingsPage.BOTTOM_BAR)
             },
         )
 

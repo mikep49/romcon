@@ -1,5 +1,6 @@
 package dev.romcon
 
+import dev.romcon.data.AppSettings
 import dev.romcon.data.BarButton
 import dev.romcon.data.BarItem
 import dev.romcon.data.CustomShortcut
@@ -55,6 +56,46 @@ class BarItemTest {
     fun barNeverHoldsMoreThanFits() {
         val all = BarItem.format(BarButton.entries.map(BarItem::Builtin))
         assertEquals(BarButton.entries.take(BarItem.MAX).map(BarItem::Builtin), BarItem.parse(all, emptySet()))
+    }
+
+    @Test
+    fun nothingSavedGivesAnEmptyFolder() {
+        assertEquals(emptyList<BarItem>(), BarItem.parseFolder(null, emptySet(), BarItem.DEFAULT))
+        assertEquals(emptyList<BarItem>(), BarItem.parseFolder("", emptySet(), BarItem.DEFAULT))
+        assertEquals(emptyList<BarItem>(), BarItem.parseFolder("HOLOGRAM,custom:gone", emptySet(), BarItem.DEFAULT))
+    }
+
+    @Test
+    fun savedFolderKeepsItsOrder() {
+        val folder = listOf(BarItem.Builtin(BarButton.MUTE), BarItem.Custom("abc123"), BarItem.Builtin(BarButton.COPY))
+        val bar = BarItem.DEFAULT + BarItem.FOLDER
+        assertEquals(folder, BarItem.parseFolder(BarItem.format(folder), setOf("abc123"), bar))
+    }
+
+    @Test
+    fun folderNeverHoldsItselfOrWhatsOnTheBar() {
+        val bar = builtins(BarButton.KEYBOARD, BarButton.FOLDER) + BarItem.Custom("onbar")
+        assertEquals(
+            listOf(BarItem.Builtin(BarButton.COPY), BarItem.Custom("kept")),
+            BarItem.parseFolder("FOLDER,KEYBOARD,COPY,custom:onbar,custom:kept,custom:gone,COPY", setOf("onbar", "kept"), bar),
+        )
+    }
+
+    @Test
+    fun folderNeverHoldsMoreThanFits() {
+        val all = BarButton.entries.map(BarItem::Builtin)
+        val folder = BarItem.parseFolder(BarItem.format(all), emptySet(), emptyList())
+        assertEquals((all - BarItem.FOLDER).take(BarItem.FOLDER_MAX), folder)
+    }
+
+    @Test
+    fun folderButtonsCanOnlyBeTappedWhileFolderIsOnTheBar() {
+        val copy = BarItem.Builtin(BarButton.COPY)
+        val withFolder = AppSettings(bottomBar = BarItem.DEFAULT + BarItem.FOLDER, folder = listOf(copy))
+        assertTrue(withFolder.reachable(copy))
+        assertTrue(withFolder.reachable(BarItem.Builtin(BarButton.KEYBOARD)))
+        assertFalse(withFolder.reachable(BarItem.Builtin(BarButton.PASTE)))
+        assertFalse(withFolder.copy(bottomBar = BarItem.DEFAULT).reachable(copy))
     }
 
     @Test
