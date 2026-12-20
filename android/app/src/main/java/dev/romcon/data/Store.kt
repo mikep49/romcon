@@ -47,6 +47,7 @@ enum class BarButton(val label: String, val title: String, val summary: String? 
     KEYBOARD("Keyboard", "Keyboard"),
     WINDOWS("Windows", "Windows key"),
     SHORTCUTS("Shortcuts", "Shortcuts", "Copy, paste, undo and more"),
+    FOLDER("Folder", "Folder", "Opens a tray with more buttons"),
     KEYS("Keys", "Keys", "Esc, Tab, arrows, F1–F12"),
     MEDIA("Media", "Media", "Play, skip tracks and volume"),
     SEND_TEXT("Send text", "Send text", "Write on the phone, send it in one go"),
@@ -69,7 +70,9 @@ enum class BarButton(val label: String, val title: String, val summary: String? 
 data class AppSettings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val bottomBar: List<BarItem> = BarItem.DEFAULT,
-    /** Buttons the user made; each may or may not be on [bottomBar]. */
+    /** Buttons in the tray that Folder opens from [bottomBar]. None of them is also on [bottomBar]. */
+    val folder: List<BarItem> = emptyList(),
+    /** Buttons the user made; each may be on [bottomBar], in [folder], or in neither. */
     val shortcuts: List<CustomShortcut> = emptyList(),
     val pointerSpeed: Float = 1.0f,
     val acceleration: Float = 0.6f,
@@ -114,6 +117,12 @@ data class AppSettings(
     val backgroundMinutes: Int = BackgroundLimit.NONE,
 ) {
     fun shortcut(id: String): CustomShortcut? = shortcuts.firstOrNull { it.id == id }
+
+    /** Folder is on the bar, so the buttons in [folder] can be reached. */
+    val hasFolder: Boolean get() = BarItem.FOLDER in bottomBar
+
+    /** It can be tapped under the trackpad: it's on the bar, or in the folder while Folder is on the bar. */
+    fun reachable(item: BarItem): Boolean = item in bottomBar || (hasFolder && item in folder)
 
     /** The name Settings shows for a button on the bar. */
     fun titleOf(item: BarItem): String = when (item) {
@@ -229,9 +238,12 @@ class Store(context: Context) {
     fun loadSettings(): AppSettings {
         val d = AppSettings()
         val shortcuts = loadShortcuts()
+        val ids = shortcuts.map { it.id }.toSet()
+        val bar = BarItem.parse(prefs.getString("bottomBar", null), ids)
         return AppSettings(
             theme = prefs.getString("theme", null)?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: d.theme,
-            bottomBar = BarItem.parse(prefs.getString("bottomBar", null), shortcuts.map { it.id }.toSet()),
+            bottomBar = bar,
+            folder = BarItem.parseFolder(prefs.getString("barFolder", null), ids, bar),
             shortcuts = shortcuts,
             pointerSpeed = prefs.getFloat("pointerSpeed", d.pointerSpeed),
             acceleration = prefs.getFloat("acceleration", d.acceleration),
@@ -276,6 +288,7 @@ class Store(context: Context) {
         prefs.edit {
             putString("theme", s.theme.name)
             putString("bottomBar", BarItem.format(s.bottomBar))
+            putString("barFolder", BarItem.format(s.folder))
             putString("shortcuts", shortcutsJson(s.shortcuts))
             putFloat("pointerSpeed", s.pointerSpeed)
             putFloat("acceleration", s.acceleration)

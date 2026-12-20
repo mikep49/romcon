@@ -80,7 +80,7 @@ data class CustomShortcut(
     }
 }
 
-/** A button on the bar under the trackpad: one of RomCon's own, or a custom shortcut, by its id. */
+/** A button on the bar under the trackpad, or in its folder: one of RomCon's own, or a custom shortcut, by its id. */
 sealed interface BarItem {
     data class Builtin(val button: BarButton) : BarItem
 
@@ -88,6 +88,10 @@ sealed interface BarItem {
 
     companion object {
         const val MAX = 5
+
+        /** How many buttons the folder holds: three rows, each as wide as a full bar. */
+        const val FOLDER_MAX = 15
+        val FOLDER: BarItem = Builtin(BarButton.FOLDER)
         val DEFAULT: List<BarItem> = listOf(BarButton.KEYBOARD, BarButton.WINDOWS, BarButton.SHORTCUTS).map(::Builtin)
 
         private const val CUSTOM = "custom:"
@@ -98,15 +102,25 @@ sealed interface BarItem {
          */
         fun parse(saved: String?, shortcutIds: Set<String>): List<BarItem> {
             if (saved == null) return DEFAULT
-            val items = saved.split(',').mapNotNull { name ->
-                if (name.startsWith(CUSTOM)) {
-                    name.removePrefix(CUSTOM).takeIf { it in shortcutIds }?.let(::Custom)
-                } else {
-                    BarButton.entries.firstOrNull { it.name == name }?.let(::Builtin)
-                }
-            }
-            return items.distinct().take(MAX).ifEmpty { DEFAULT }
+            return read(saved, shortcutIds).take(MAX).ifEmpty { DEFAULT }
         }
+
+        /**
+         * Reads a saved folder like [parse], except that an empty folder stays empty, and it never holds
+         * Folder itself or a button that's already on [bar].
+         */
+        fun parseFolder(saved: String?, shortcutIds: Set<String>, bar: List<BarItem>): List<BarItem> {
+            if (saved == null) return emptyList()
+            return read(saved, shortcutIds).filterNot { it == FOLDER || it in bar }.take(FOLDER_MAX)
+        }
+
+        private fun read(saved: String, shortcutIds: Set<String>): List<BarItem> = saved.split(',').mapNotNull { name ->
+            if (name.startsWith(CUSTOM)) {
+                name.removePrefix(CUSTOM).takeIf { it in shortcutIds }?.let(::Custom)
+            } else {
+                BarButton.entries.firstOrNull { it.name == name }?.let(::Builtin)
+            }
+        }.distinct()
 
         fun format(items: List<BarItem>): String = items.joinToString(",") {
             when (it) {

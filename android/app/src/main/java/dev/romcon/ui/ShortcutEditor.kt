@@ -185,7 +185,13 @@ internal fun ShortcutEditor(vm: AppViewModel, s: AppSettings) {
 
     if (draft.original == null && s.bottomBar.size >= BarItem.MAX) {
         Spacer(Modifier.padding(top = 16.dp))
-        Help("The bar is full, so this one waits under Your shortcuts until you make room.")
+        Help(
+            when {
+                !s.hasFolder -> "The bar is full, so this one waits under Your shortcuts until you make room. Or put Folder on the bar to hold more."
+                s.folder.size < BarItem.FOLDER_MAX -> "The bar is full, so this one goes in the folder."
+                else -> "The bar and the folder are full, so this one waits under Your shortcuts until you make room."
+            },
+        )
     }
     Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
         if (draft.original != null) {
@@ -225,7 +231,11 @@ internal fun ShortcutEditor(vm: AppViewModel, s: AppSettings) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete ${draft.original?.title ?: sc.title}?") },
-            text = { Text("It's also taken off the bar.") },
+            text = when (BarItem.Custom(sc.id)) {
+                in s.bottomBar -> { { Text("It's also taken off the bar.") } }
+                in s.folder -> { { Text("It's also taken out of the folder.") } }
+                else -> null
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

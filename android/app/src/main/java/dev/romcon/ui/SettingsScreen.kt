@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -241,7 +242,7 @@ private fun MouseSettings(vm: AppViewModel, s: AppSettings) {
     SliderSetting("Pointer speed", s.pointerSpeed, 0.3f..3f, "%.1f×") { v -> vm.updateSettings { it.copy(pointerSpeed = v) } }
     SliderSetting("Acceleration", s.acceleration, 0f..1.5f, "%.1f") { v -> vm.updateSettings { it.copy(acceleration = v) } }
     SwitchSetting("Tap to click", null, s.tapToClick) { v -> vm.updateSettings { it.copy(tapToClick = v) } }
-    if (!s.tapToClick && BarItem.Builtin(BarButton.LEFT_CLICK) !in s.bottomBar) {
+    if (!s.tapToClick && !s.reachable(BarItem.Builtin(BarButton.LEFT_CLICK))) {
         Help("To click, add Left click to the bottom bar.")
     }
     SwitchSetting("Back button", "At the bottom of the trackpad, like a mouse's side button", s.backButton) { v ->
@@ -365,10 +366,23 @@ private fun TouchFeedbackNote(haptics: Haptics) {
 @Composable
 private fun BottomBarSettings(vm: AppViewModel, s: AppSettings) {
     val bar = s.bottomBar
+    val folder = s.folder
     val setBar: (List<BarItem>) -> Unit = { items -> vm.updateSettings { it.copy(bottomBar = items) } }
+    val setFolder: (List<BarItem>) -> Unit = { items -> vm.updateSettings { it.copy(folder = items) } }
     val full = bar.size >= BarItem.MAX
+    val folderFull = folder.size >= BarItem.FOLDER_MAX
+    // A button is on the bar, in the folder, or in neither; only one in neither can be added to either.
+    val unplaced: (BarItem) -> Boolean = { it !in bar && it !in folder }
+    // Offered only while Folder is on the bar, so what goes in can be reached.
+    val addToFolder: @Composable (BarItem) -> Unit = { item ->
+        if (s.hasFolder && item != BarItem.FOLDER) {
+            IconButton(onClick = { setFolder(folder + item) }, enabled = !folderFull) {
+                Icon(Icons.Filled.CreateNewFolder, contentDescription = "Put ${s.titleOf(item)} in the folder")
+            }
+        }
+    }
 
-    Help("Up to ${BarItem.MAX} buttons fit under the trackpad.")
+    Help("Up to ${BarItem.MAX} buttons fit under the trackpad. For more, put Folder on the bar: it opens a tray with up to ${BarItem.FOLDER_MAX} more.")
 
     Section("On the bar")
     bar.forEachIndexed { i, item ->
@@ -390,6 +404,32 @@ private fun BottomBarSettings(vm: AppViewModel, s: AppSettings) {
         }
     }
 
+    // Shown once Folder is on the bar, and kept while it's off so what's inside isn't lost from view.
+    if (s.hasFolder || folder.isNotEmpty()) {
+        Section("In the folder")
+        when {
+            !s.hasFolder -> Help("Folder isn't on the bar, so these can't be reached. Put it back on to use them.")
+            folder.isEmpty() -> Help("Empty. Put buttons in it from the lists below.")
+            folderFull -> Help("The folder is full.")
+        }
+        folder.forEachIndexed { i, item ->
+            val title = s.titleOf(item)
+            key(item) {
+                BarItemRow(s, item, onClick = (item as? BarItem.Custom)?.let { c -> s.shortcut(c.id)?.let { sc -> { vm.editShortcut(sc) } } }) {
+                    IconButton(onClick = { setFolder(folder.swapped(i, i - 1)) }, enabled = i > 0) {
+                        Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move $title left")
+                    }
+                    IconButton(onClick = { setFolder(folder.swapped(i, i + 1)) }, enabled = i < folder.lastIndex) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move $title right")
+                    }
+                    IconButton(onClick = { setFolder(folder - item) }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Take $title out of the folder")
+                    }
+                }
+            }
+        }
+    }
+
     Section("Your shortcuts")
     Help("Buttons that press the keys you choose on the PC, like Alt+Space to open a launcher.")
     s.shortcuts.forEach { sc ->
@@ -399,10 +439,11 @@ private fun BottomBarSettings(vm: AppViewModel, s: AppSettings) {
                 IconButton(onClick = { vm.editShortcut(sc) }) {
                     Icon(Icons.Filled.Edit, contentDescription = "Edit ${sc.title}")
                 }
-                if (item !in bar) {
+                if (unplaced(item)) {
                     IconButton(onClick = { setBar(bar + item) }, enabled = !full) {
                         Icon(Icons.Filled.Add, contentDescription = "Add ${sc.title} to the bar")
                     }
+                    addToFolder(item)
                 }
             }
         }
@@ -410,19 +451,25 @@ private fun BottomBarSettings(vm: AppViewModel, s: AppSettings) {
     ActionRow(Icons.Filled.Add, "New shortcut", onClick = vm::newShortcut)
 
     Section("More buttons")
-    if (full) Help("The bar is full.")
-    BarButton.entries.map(BarItem::Builtin).filterNot { it in bar }.forEach { item ->
+    if (full) Help(if (s.hasFolder && !folderFull) "The bar is full, but the folder has room." else "The bar is full.")
+    BarButton.entries.map(BarItem::Builtin).filter(unplaced).forEach { item ->
         key(item) {
             BarItemRow(s, item) {
                 IconButton(onClick = { setBar(bar + item) }, enabled = !full) {
                     Icon(Icons.Filled.Add, contentDescription = "Add ${item.button.title}")
                 }
+                addToFolder(item)
             }
         }
     }
 
     Spacer(Modifier.padding(top = 8.dp))
-    ActionRow(Icons.Filled.RestartAlt, "Reset to default", enabled = bar != BarItem.DEFAULT, onClick = { setBar(BarItem.DEFAULT) })
+    ActionRow(
+        Icons.Filled.RestartAlt,
+        "Reset to default",
+        enabled = bar != BarItem.DEFAULT || folder.isNotEmpty(),
+        onClick = { vm.updateSettings { it.copy(bottomBar = BarItem.DEFAULT, folder = emptyList()) } },
+    )
 }
 
 private fun <T> List<T>.swapped(a: Int, b: Int): List<T> = toMutableList().also {
