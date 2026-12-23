@@ -29,7 +29,32 @@ namespace RomCon
 
         public static Bus Session
         {
-            get { lock (gate) return session ??= new Bus(Address.Session); }
+            get { lock (gate) return session ??= new Bus(SessionAddress(
+                Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS"), Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR"), () => Address.Session)); }
+        }
+
+        /// <summary>
+        /// Where the session's bus is: what the environment says, then systemd's usual place, then <paramref name="ask"/>.
+        /// Null if there is none, which fails each call instead of the app. Asking throws on most PCs, since the D-Bus library
+        /// looks for a libX11.so that only comes with X11's developer files.
+        /// </summary>
+        internal static string SessionAddress(string fromEnvironment, string runtimeDir, Func<string> ask)
+        {
+            if (!string.IsNullOrEmpty(fromEnvironment)) return fromEnvironment;
+            if (!string.IsNullOrEmpty(runtimeDir))
+            {
+                string socket = Path.Combine(runtimeDir, "bus");
+                if (File.Exists(socket)) return "unix:path=" + socket;
+            }
+            try
+            {
+                return ask();
+            }
+            catch (Exception ex)
+            {
+                Log.Info("No D-Bus session found (" + ex.GetType().Name + "): no media controls, notifications or tray icon.");
+                return null;
+            }
         }
 
         public static Bus System
