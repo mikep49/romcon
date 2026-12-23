@@ -16,7 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.romcon.input.DeadKeys
+import dev.romcon.input.HardwareStroke
 import dev.romcon.input.Vk
+import dev.romcon.input.hardwareStroke
 import dev.romcon.input.nonPrintingVk
 import dev.romcon.net.Proto
 
@@ -24,6 +27,9 @@ import dev.romcon.net.Proto
 interface KeySink {
     fun onText(text: String)
     fun onKey(vk: Int, mods: Int)
+
+    /** The key that types [char] on the PC, with [mods] held. */
+    fun onCharKey(char: Char, mods: Int)
 }
 
 /**
@@ -36,6 +42,8 @@ class KeyboardCaptureView(context: Context) : View(context) {
 
     /** Close the soft keyboard once its Enter key is pressed. A hardware keyboard's Enter never closes it. */
     var hideOnEnter = false
+
+    private val deadKeys = DeadKeys(KeyCharacterMap::getDeadChar)
 
     init {
         isFocusable = true
@@ -120,26 +128,45 @@ class KeyboardCaptureView(context: Context) : View(context) {
         if (event.isMetaPressed) mods = mods or Proto.MOD_WIN
 
         nonPrintingVk(event.keyCode)?.let { vk ->
+            deadKeys.clear()
             if (event.isShiftPressed) mods = mods or Proto.MOD_SHIFT
             sink.onKey(vk, mods)
             return true
         }
-        val ch = event.getUnicodeChar(event.metaState and (KeyEvent.META_SHIFT_MASK or KeyEvent.META_CAPS_LOCK_ON))
-        if (ch == 0 || (ch and KeyCharacterMap.COMBINING_ACCENT) != 0) return false
-        val text = String(Character.toChars(ch))
-        if (mods == 0) {
-            sink.onText(text)
-        } else {
-            val vk = when (val c = text[0]) {
-                in 'a'..'z', in 'A'..'Z' -> Vk.letter(c)
-                in '0'..'9' -> c.code
-                ' ' -> Vk.SPACE
-                else -> null
-            }
-            if (vk != null) sink.onKey(vk, mods) else sink.onText(text)
+        val shiftAndCaps = event.metaState and (KeyEvent.META_SHIFT_MASK or KeyEvent.META_CAPS_LOCK_ON)
+        val typed = event.getUnicodeChar(shiftAndCaps)
+        if (mods == 0 && isDead(typed)) {
+            deadKeys.press(typed and KeyCharacterMap.COMBINING_ACCENT_MASK)
+            return true
         }
+        val stroke = hardwareStroke(
+            typed = if (isDead(typed)) 0 else typed,
+            plain = event.getUnicodeChar(0).let { if (isDead(it)) it and KeyCharacterMap.COMBINING_ACCENT_MASK else it },
+            altGr = altGrChar(event, shiftAndCaps, typed),
+            mods = mods,
+            shift = event.isShiftPressed,
+        ) ?: return false
+        when (stroke) {
+            is HardwareStroke.Type -> sink.onText(deadKeys.apply(stroke.text))
+            is HardwareStroke.Press -> sink.onKey(stroke.vk, stroke.mods)
+            is HardwareStroke.PressChar -> sink.onCharKey(stroke.char, stroke.mods)
+        }
+        if (stroke !is HardwareStroke.Type) deadKeys.clear()
         return true
     }
+
+    /**
+     * What the key types with the right Alt key held, or 0 if that's just Alt on this keyboard. It's AltGr only on layouts that
+     * tell the two Alt keys apart: Android's basic US one has a few characters, such as ß on S, on either.
+     */
+    private fun altGrChar(event: KeyEvent, shiftAndCaps: Int, typed: Int): Int {
+        if (event.metaState and KeyEvent.META_ALT_RIGHT_ON == 0) return 0
+        val right = event.getUnicodeChar(shiftAndCaps or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON)
+        val left = event.getUnicodeChar(shiftAndCaps or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON)
+        return if (right == left || right == typed || isDead(right)) 0 else right
+    }
+
+    private fun isDead(char: Int) = char and KeyCharacterMap.COMBINING_ACCENT != 0
 }
 
 class KeyboardController {

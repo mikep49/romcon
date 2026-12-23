@@ -18,8 +18,10 @@ namespace RomCon
         void Wheel(int vertical, int horizontal);
         /// <summary>A Linux key code (KEY_A...).</summary>
         void Key(int code, bool down);
+        /// <summary>Whether the PC's Caps Lock is on, which turns small letters into capitals and Shift the other way round.</summary>
+        bool CapsLock { get; }
         /// <summary>Types a character that no key in the layout has, if this backend can.</summary>
-        bool TypeUnmapped(int codepoint);
+        bool TypeUnmapped(int codepoint, bool capsLock);
     }
 
     enum InputStatus { Ready, NeedsSetup, Unavailable }
@@ -199,6 +201,7 @@ namespace RomCon
             if (dryRun) { Log.Info("[dry-run] text \"" + text.Replace("\n", "\\n") + "\""); return; }
             var b = Backend;
             if (b == null) return;
+            bool capsLock = b.CapsLock;
             int count = 0;
             foreach (Rune rune in text.EnumerateRunes())
             {
@@ -216,7 +219,7 @@ namespace RomCon
                         Press(b, null, Keys.Backspace);
                         break;
                     default:
-                        TypeChar(b, rune.Value);
+                        TypeChar(b, rune.Value, capsLock);
                         break;
                 }
                 // Long pastes overwhelm some apps if delivered in one burst.
@@ -224,19 +227,24 @@ namespace RomCon
             }
         }
 
-        void TypeChar(IInputBackend b, int cp)
+        void TypeChar(IInputBackend b, int cp, bool capsLock)
         {
             Keymap.Stroke stroke;
             bool found = b.Keymap != null ? b.Keymap.TryFind(cp, out stroke) : UsLayout.TryFind(cp, out stroke);
             if (found)
             {
+                int caps = 0;
+                if (capsLock && b.Keymap == null) stroke = UsLayout.WithCapsLock(stroke, cp);
+                else if (capsLock && !b.Keymap.WithCapsLock(ref stroke, cp)) caps = b.Keymap.CapsLockCode; // off for a moment
                 var mods = new List<int>(2);
                 if (stroke.Shift) mods.Add(Keys.LeftShift);
                 if (stroke.AltGr) mods.Add(b.Keymap?.AltGrCode ?? Keys.RightAlt);
+                if (caps != 0) Press(b, null, caps);
                 Press(b, mods, stroke.Code);
+                if (caps != 0) Press(b, null, caps);
                 return;
             }
-            if (b.TypeUnmapped(cp)) return;
+            if (b.TypeUnmapped(cp, capsLock)) return;
             if (UnicodeEntry(b, cp)) return;
             if (!untypableLogged)
             {
@@ -322,49 +330,6 @@ namespace RomCon
             {
                 backend?.Dispose();
                 backend = null;
-            }
-        }
-    }
-
-    /// <summary>Per-connection view of the injector that remembers what is held down, so a dropped phone never leaves a key stuck.</summary>
-    sealed class InputState
-    {
-        readonly InputInjector injector;
-        readonly HashSet<int> buttons = new HashSet<int>();
-        readonly HashSet<ushort> keys = new HashSet<ushort>();
-        readonly object gate = new object();
-
-        public InputState(InputInjector injector)
-        {
-            this.injector = injector;
-        }
-
-        public void Button(int button, bool down)
-        {
-            lock (gate)
-            {
-                if (down) buttons.Add(button); else buttons.Remove(button);
-                injector.Button(button, down);
-            }
-        }
-
-        public void Key(ushort vk, bool down)
-        {
-            lock (gate)
-            {
-                if (down) keys.Add(vk); else keys.Remove(vk);
-                injector.Key(vk, down);
-            }
-        }
-
-        public void ReleaseAll()
-        {
-            lock (gate)
-            {
-                foreach (int b in buttons) injector.Button(b, false);
-                foreach (ushort k in keys) injector.Key(k, false);
-                buttons.Clear();
-                keys.Clear();
             }
         }
     }
@@ -460,6 +425,13 @@ namespace RomCon
         public static bool TryFind(int cp, out Keymap.Stroke stroke)
         {
             return map.TryGetValue(cp, out stroke);
+        }
+
+        /// <summary>The same key, with Shift the other way round if it's a letter, which is what Caps Lock changes.</summary>
+        public static Keymap.Stroke WithCapsLock(Keymap.Stroke stroke, int cp)
+        {
+            if ((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z')) stroke.Shift = !stroke.Shift;
+            return stroke;
         }
 
         static Dictionary<int, Keymap.Stroke> Build()

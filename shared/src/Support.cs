@@ -13,9 +13,11 @@ namespace RomCon
     static class Log
     {
         const int MaxLines = 300;
+        const long MaxFileBytes = 512 * 1024;
         static readonly object gate = new object();
         static readonly Queue<string> lines = new Queue<string>();
         static string path;
+        static long written; // how big the file has got
 
         public static event Action<string> Line;
 
@@ -25,7 +27,7 @@ namespace RomCon
             try
             {
                 var info = new FileInfo(path);
-                if (info.Exists && info.Length > 512 * 1024) File.Delete(path);
+                written = info.Exists ? info.Length : 0;
             }
             catch { }
         }
@@ -39,7 +41,19 @@ namespace RomCon
                 while (lines.Count > MaxLines) lines.Dequeue();
                 if (path != null)
                 {
-                    try { File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd ") + line + "\n"); } catch { }
+                    string entry = DateTime.Now.ToString("yyyy-MM-dd ") + line + Environment.NewLine;
+                    try
+                    {
+                        // Starts over once it's big, however long RomCon has been running.
+                        if (written > MaxFileBytes)
+                        {
+                            File.Delete(path);
+                            written = 0;
+                        }
+                        File.AppendAllText(path, entry);
+                        written += Encoding.UTF8.GetByteCount(entry);
+                    }
+                    catch { }
                 }
             }
             Line?.Invoke(line);
@@ -51,13 +65,9 @@ namespace RomCon
         }
     }
 
-    /// <summary>
-    /// The PC's TLS identity: a self-signed certificate made on first run. Linux has nothing like Windows' DPAPI for every
-    /// desktop, so it is kept the way SSH keys are, in a file only this user can read.
-    /// </summary>
-    static class Identity
+    /// <summary>The PC's TLS identity: a self-signed certificate made on first run. Each app keeps it its own way, in SupportPlatform.cs.</summary>
+    static partial class Identity
     {
-        const string FileName = "identity.pfx";
         const string PfxPassword = "romcon";
 
         public static X509Certificate2 LoadOrCreate(string dir)
@@ -67,7 +77,7 @@ namespace RomCon
             {
                 try
                 {
-                    return Load(File.ReadAllBytes(file));
+                    return Open(Read(file));
                 }
                 catch (Exception ex)
                 {
@@ -84,19 +94,14 @@ namespace RomCon
                     created = cert.Export(X509ContentType.Pfx, PfxPassword);
                 }
             }
-            Files.WritePrivate(file, created);
+            Write(file, created);
             Log.Info("Created a new identity for this PC.");
-            return Load(created);
-        }
-
-        static X509Certificate2 Load(byte[] pfx)
-        {
-            return X509CertificateLoader.LoadPkcs12(pfx, PfxPassword, X509KeyStorageFlags.EphemeralKeySet);
+            return Open(created);
         }
 
         public static string Fingerprint(X509Certificate2 cert)
         {
-            return Config.Hex(SHA256.HashData(cert.RawData));
+            using (var sha = SHA256.Create()) return Config.Hex(sha.ComputeHash(cert.RawData));
         }
 
         /// <summary>Short code shown on both screens while pairing so the user can spot a man in the middle.</summary>
@@ -184,7 +189,10 @@ namespace RomCon
 
         static string NewPin()
         {
-            return RandomNumberGenerator.GetInt32(1000000).ToString("D6");
+            var bytes = new byte[4];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+            uint n = BitConverter.ToUInt32(bytes, 0) % 1000000;
+            return n.ToString("D6");
         }
     }
 
@@ -195,7 +203,7 @@ namespace RomCon
         public bool IsTailscale;
     }
 
-    static class NetInfo
+    static partial class NetInfo
     {
         /// <summary>IPv4 addresses a phone could reach: interfaces with a gateway (Wi-Fi, Ethernet) plus Tailscale.</summary>
         public static List<LocalAddress> Addresses()
@@ -207,7 +215,7 @@ namespace RomCon
 
             foreach (var ni in interfaces)
             {
-                if (ni.OperationalStatus == OperationalStatus.Down || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                if (!IsUp(ni) || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                 IPInterfaceProperties props;
                 try { props = ni.GetIPProperties(); } catch { continue; }
                 bool hasGateway = false;
@@ -224,55 +232,13 @@ namespace RomCon
                     if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                     byte[] b = ua.Address.GetAddressBytes();
                     if (b[0] == 169 && b[1] == 254) continue;
-                    bool tailscale = (b[0] == 100 && (b[1] & 0xC0) == 64) || ni.Name.StartsWith("tailscale", StringComparison.OrdinalIgnoreCase);
+                    bool tailscale = (b[0] == 100 && (b[1] & 0xC0) == 64) || IsTailscale(ni);
                     if (!tailscale && !hasGateway) continue;
                     list.Add(new LocalAddress { Label = tailscale ? "Tailscale" : Label(ni), Address = ua.Address.ToString(), IsTailscale = tailscale });
                 }
             }
             list.Sort((x, y) => x.IsTailscale.CompareTo(y.IsTailscale));
             return list;
-        }
-
-        /// <summary>"Wi-Fi" or "Ethernet" rather than names like wlp2s0, which mean little to most people.</summary>
-        static string Label(NetworkInterface ni)
-        {
-            if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 || Directory.Exists("/sys/class/net/" + ni.Name + "/wireless")) return "Wi-Fi";
-            if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet) return "Ethernet";
-            return ni.Name;
-        }
-    }
-
-    static class Files
-    {
-        /// <summary>Writes a file only this user can read, replacing any old one in one step.</summary>
-        public static void WritePrivate(string path, byte[] content)
-        {
-            string tmp = path + ".tmp";
-            using (var stream = new FileStream(tmp, new FileStreamOptions
-            {
-                Mode = FileMode.Create,
-                Access = FileAccess.Write,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-            }))
-            {
-                stream.Write(content, 0, content.Length);
-            }
-            File.Move(tmp, path, true);
-        }
-
-        /// <summary>Writes a text file, replacing any old one in one step so a crash never leaves half of it.</summary>
-        public static void WriteAtomically(string path, string content)
-        {
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            File.Move(tmp, path, true);
-        }
-
-        /// <summary>Creates a folder only this user can open, if it isn't there yet.</summary>
-        public static void CreatePrivateDirectory(string path)
-        {
-            if (Directory.Exists(path)) return;
-            Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 }

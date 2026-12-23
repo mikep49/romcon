@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -49,6 +50,15 @@ namespace RomCon
                     return shared;
                 }
             }
+        }
+
+        /// <summary>
+        /// Takes in what the server has sent. RomCon asks for no events, but every program is told of keyboard changes, and
+        /// they'd pile up unread. Reading them also has Xlib fetch the new layout. Call inside <see cref="Use"/>.
+        /// </summary>
+        public static void Drain(IntPtr d)
+        {
+            while (X.XPending(d) > 0) X.XNextEvent(d, out _);
         }
 
         public T Use<T>(Func<IntPtr, T> action)
@@ -140,7 +150,8 @@ namespace RomCon
         readonly XDisplay display;
         readonly Dictionary<int, Stroke> byChar = new Dictionary<int, Stroke>();
         readonly List<int> freeCodes = new List<int>();
-        int altGrCode = Keys.RightAlt;
+        readonly HashSet<int> borrowed = new HashSet<int>();
+        int altGrCode = Keys.RightAlt, capsLockCode;
         long builtAt = long.MinValue;
         int builtGroup = -1;
 
@@ -173,26 +184,77 @@ namespace RomCon
             get { lock (byChar) { Refresh(); return altGrCode; } }
         }
 
-        /// <summary>An X key code with nothing on it, for typing a character the layout doesn't have; 0 if there is none.</summary>
-        public int FreeXCode()
+        /// <summary>The X key codes with nothing on them, for typing characters the layout doesn't have.</summary>
+        public List<int> FreeXCodes()
         {
             lock (byChar)
             {
                 Refresh();
-                // The highest: those are the least likely to be on a real keyboard.
-                return freeCodes.Count > 0 ? freeCodes[freeCodes.Count - 1] : 0;
+                return new List<int>(freeCodes);
             }
+        }
+
+        /// <summary>Marks a free key code as RomCon's to put characters on, so they aren't taken for part of the layout.</summary>
+        public void Borrow(int xcode)
+        {
+            lock (byChar) borrowed.Add(xcode);
+        }
+
+        public void Return(int xcode)
+        {
+            lock (byChar) borrowed.Remove(xcode);
+        }
+
+        /// <summary>Whether Caps Lock is on.</summary>
+        public bool CapsLock => display.Use(d => X.XkbGetState(d, X.XkbUseCoreKbd, out X.XkbStateRec state) == 0 && (state.locked_mods & X.LockMask) != 0);
+
+        /// <summary>
+        /// The same key, with Shift the other way round if that's what types this character while Caps Lock is on. Which keys
+        /// Caps Lock changes, and how, is up to the layout. False if the key can't type it then, as with é on a French one.
+        /// </summary>
+        public bool WithCapsLock(ref Stroke stroke, int codepoint)
+        {
+            if (Types(stroke) == codepoint) return true;
+            Stroke other = stroke;
+            other.Shift = !stroke.Shift;
+            if (Types(other) != codepoint) return false;
+            stroke = other;
+            return true;
+        }
+
+        /// <summary>The Linux code of the key that is Caps Lock in this layout; 0 if none is.</summary>
+        public int CapsLockCode
+        {
+            get { lock (byChar) { Refresh(); return capsLockCode; } }
+        }
+
+        /// <summary>The character a program gets for this stroke while Caps Lock is on.</summary>
+        int Types(Stroke stroke)
+        {
+            return display.Use(d =>
+            {
+                XDisplay.Drain(d);
+                X.XkbGetState(d, X.XkbUseCoreKbd, out X.XkbStateRec state);
+                uint mods = X.LockMask | (uint)state.group << 13;
+                if (stroke.Shift) mods |= X.ShiftMask;
+                if (stroke.AltGr) mods |= X.XkbKeysymToModifiers(d, (IntPtr)0xFE03);
+                var ev = new X.XKeyEvent { type = X.KeyPress, display = d, window = display.Root, root = display.Root, state = mods, keycode = (uint)(stroke.Code + 8), same_screen = 1 };
+                X.XLookupString(ref ev, null, 0, out IntPtr keysym, IntPtr.Zero);
+                return KeysymToCodepoint((ulong)keysym);
+            });
         }
 
         void Refresh()
         {
             long now = Environment.TickCount64;
+            display.Use(XDisplay.Drain);
             int group = display.Use(d => X.XkbGetState(d, X.XkbUseCoreKbd, out X.XkbStateRec state) == 0 ? state.group : 0);
             if (group == builtGroup && now - builtAt < MaxAge) return;
             builtAt = now;
             builtGroup = group;
             byChar.Clear();
             freeCodes.Clear();
+            capsLockCode = 0;
             display.Use(d =>
             {
                 X.XDisplayKeycodes(d, out int min, out int max);
@@ -203,6 +265,11 @@ namespace RomCon
                     {
                         for (int xcode = min; xcode <= max; xcode++)
                         {
+                            if (borrowed.Contains(xcode))
+                            {
+                                if (pass == 0 && level == 0) freeCodes.Add(xcode);
+                                continue;
+                            }
                             ulong first = (ulong)X.XkbKeycodeToKeysym(d, (byte)xcode, group, 0);
                             bool keypad = first >= 0xFF80 && first <= 0xFFBD;
                             if (keypad != (pass == 1)) continue;
@@ -214,6 +281,7 @@ namespace RomCon
                                 if (empty && pass == 0) freeCodes.Add(xcode);
                             }
                             if (keysym == 0) continue;
+                            if (level == 0 && keysym == 0xFFE5) capsLockCode = xcode - 8; // Caps_Lock
                             if (keysym == 0xFE03) altGrCode = xcode - 8; // ISO_Level3_Shift
                             int cp = KeysymToCodepoint(keysym);
                             if (cp <= 0 || byChar.ContainsKey(cp)) continue;
@@ -245,6 +313,19 @@ namespace RomCon
         public static ulong CodepointToKeysym(int cp)
         {
             if ((cp >= 0x20 && cp <= 0x7E) || (cp >= 0xA0 && cp <= 0xFF)) return (ulong)cp;
+            if (xkbcommon)
+            {
+                try
+                {
+                    // The X server only knows capital from small, for Caps Lock, by a letter's older keysym if it has one.
+                    uint keysym = X.xkb_utf32_to_keysym((uint)cp);
+                    if (keysym != 0) return keysym;
+                }
+                catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+                {
+                    // Older than libxkbcommon 1.0. Every program takes the Unicode keysym too.
+                }
+            }
             return 0x01000000UL | (uint)cp;
         }
     }
@@ -255,13 +336,25 @@ namespace RomCon
         readonly XDisplay display;
         readonly Keymap keymap;
         int wheelV, wheelH;
-        Timer restore;
-        int remapped; // the X key code currently borrowed for a character the layout lacks
+
+        // Spare keys, each holding a character the layout lacks (a letter holds both its cases). See TypeUnmapped.
+        const int HoldMs = 150;     // how long a key keeps a character after typing it, for a busy program to look it up
+        const int IdleMs = 3000;    // how long after the last one the keys are given back
+        readonly List<Slot> slots = new List<Slot>();
+        readonly Timer giveBack;
+
+        sealed class Slot
+        {
+            public int XCode;
+            public ulong Plain, Shifted;
+            public long UsedAt;
+        }
 
         XTestBackend(XDisplay display)
         {
             this.display = display;
             keymap = new Keymap(display);
+            giveBack = new Timer(_ => GiveBack(false));
         }
 
         public static XTestBackend TryCreate(out string error)
@@ -293,6 +386,8 @@ namespace RomCon
         public string Name => "XTest";
 
         public Keymap Keymap => keymap;
+
+        public bool CapsLock => keymap.CapsLock;
 
         public void Move(int dx, int dy)
         {
@@ -356,44 +451,133 @@ namespace RomCon
             });
         }
 
-        /// <summary>Types a character no key has, the way xdotool does: put it on a spare key for a moment and press that.</summary>
-        public bool TypeUnmapped(int codepoint)
+        /// <summary>
+        /// Types a character no key has by putting it on a spare key and pressing that. Programs look up what a key means only
+        /// when they get round to its press, so a key must keep its character for a while: each new character gets a spare key
+        /// of its own, and the one unused for longest is taken over only once every program has had time to read it.
+        /// </summary>
+        public bool TypeUnmapped(int codepoint, bool capsLock)
         {
-            int xcode = keymap.FreeXCode();
-            if (xcode == 0) return false;
-            ulong keysym = Keymap.CodepointToKeysym(codepoint);
+            // A letter and its other case go on one key, as on a real keyboard, so Caps Lock and Shift treat it as a letter.
+            int lower = codepoint, upper = codepoint;
+            if (Rune.TryCreate(codepoint, out Rune rune))
+            {
+                int l = Rune.ToLowerInvariant(rune).Value, u = Rune.ToUpperInvariant(rune).Value;
+                if (l != u && (codepoint == l || codepoint == u))
+                {
+                    lower = l;
+                    upper = u;
+                }
+            }
+            Slot slot = FindSlot(Keymap.CodepointToKeysym(lower), Keymap.CodepointToKeysym(upper));
+            if (slot == null) return false;
+            var stroke = new Keymap.Stroke { Code = slot.XCode - 8, Shift = lower != upper && codepoint == upper };
+            // Off for a moment if it's in the way. Nothing else can be typed in between.
+            int caps = capsLock && !keymap.WithCapsLock(ref stroke, codepoint) ? keymap.CapsLockCode + 8 : 8;
             display.Use(d =>
             {
-                restore?.Dispose();
-                var syms = new IntPtr[] { (IntPtr)(long)keysym, (IntPtr)(long)keysym };
-                X.XChangeKeyboardMapping(d, xcode, 2, syms, 1);
+                const uint shift = Keys.LeftShift + 8;
+                if (caps > 8) Tap(d, (uint)caps);
+                if (stroke.Shift) X.XTestFakeKeyEvent(d, shift, 1, 0);
+                Tap(d, (uint)slot.XCode);
+                if (stroke.Shift) X.XTestFakeKeyEvent(d, shift, 0, 0);
+                if (caps > 8) Tap(d, (uint)caps);
                 X.XSync(d, 0);
-                X.XTestFakeKeyEvent(d, (uint)xcode, 1, 0);
-                X.XTestFakeKeyEvent(d, (uint)xcode, 0, 0);
-                X.XSync(d, 0);
-                remapped = xcode;
-                // Put the key back once apps have read the press with the borrowed character.
-                restore = new Timer(_ => Restore(), null, 200, Timeout.Infinite);
             });
+            lock (slots) slot.UsedAt = Environment.TickCount64;
+            giveBack.Change(IdleMs, Timeout.Infinite);
             return true;
         }
 
-        void Restore()
+        static void Tap(IntPtr d, uint xcode)
+        {
+            X.XTestFakeKeyEvent(d, xcode, 1, 0);
+            X.XTestFakeKeyEvent(d, xcode, 0, 0);
+        }
+
+        /// <summary>The spare key with these two characters on it, or one that now has. Null if the keyboard has no spare keys.</summary>
+        Slot FindSlot(ulong plain, ulong shifted)
+        {
+            lock (slots)
+            {
+                // Setting the layout again, in the desktop's settings say, wipes the keys.
+                foreach (var lost in slots.Where(x => !Holds(x)).ToList())
+                {
+                    slots.Remove(lost);
+                    keymap.Return(lost.XCode);
+                }
+                Slot slot = slots.Find(x => x.Plain == plain && x.Shifted == shifted);
+                if (slot != null)
+                {
+                    slot.UsedAt = Environment.TickCount64; // about to be pressed, so GiveBack must leave it alone
+                    return slot;
+                }
+
+                var free = keymap.FreeXCodes();
+                // The highest first: those are the least likely to be on a real keyboard.
+                int code = free.FindLast(c => !slots.Exists(x => x.XCode == c));
+                if (code != 0)
+                {
+                    keymap.Borrow(code);
+                    slot = new Slot { XCode = code };
+                    slots.Add(slot);
+                }
+                else
+                {
+                    if (slots.Count == 0) return null;
+                    slot = slots.MinBy(x => x.UsedAt);
+                    long wait = slot.UsedAt + HoldMs - Environment.TickCount64;
+                    if (wait > 0) Thread.Sleep((int)wait);
+                }
+                slot.Plain = plain;
+                slot.Shifted = shifted;
+                slot.UsedAt = Environment.TickCount64;
+                Map(slot.XCode, plain, shifted);
+                return slot;
+            }
+        }
+
+        bool Holds(Slot slot)
+        {
+            return display.Use(d =>
+            {
+                XDisplay.Drain(d);
+                return (ulong)X.XkbKeycodeToKeysym(d, (byte)slot.XCode, 0, 0) == slot.Plain;
+            });
+        }
+
+        void Map(int xcode, ulong plain, ulong shifted)
         {
             display.Use(d =>
             {
-                if (remapped == 0) return;
-                var syms = new IntPtr[] { IntPtr.Zero, IntPtr.Zero };
-                X.XChangeKeyboardMapping(d, remapped, 2, syms, 1);
-                X.XFlush(d);
-                remapped = 0;
+                var syms = new IntPtr[] { (IntPtr)(long)plain, (IntPtr)(long)shifted };
+                X.XChangeKeyboardMapping(d, xcode, 2, syms, 1);
+                X.XSync(d, 0);
+                XDisplay.Drain(d);
             });
+        }
+
+        void GiveBack(bool now)
+        {
+            lock (slots)
+            {
+                if (slots.Count == 0) return;
+                long idle = Environment.TickCount64 - slots.Max(x => x.UsedAt);
+                if (!now && idle < IdleMs - 50) return; // typed again meanwhile, which set the timer again
+                if (idle < HoldMs) Thread.Sleep((int)(HoldMs - idle));
+                foreach (var slot in slots)
+                {
+                    if (Holds(slot)) Map(slot.XCode, 0, 0);
+                    keymap.Return(slot.XCode);
+                }
+                slots.Clear();
+            }
         }
 
         public void Dispose()
         {
-            restore?.Dispose();
-            Restore();
+            giveBack.Dispose();
+            GiveBack(true);
         }
     }
 
@@ -404,7 +588,9 @@ namespace RomCon
         const string LibXkbCommon = "libxkbcommon.so.0";
 
         public static readonly IntPtr XA_CARDINAL = (IntPtr)6;
+        public const int KeyPress = 2;
         public const int ClientMessage = 33;
+        public const uint ShiftMask = 1, LockMask = 2;
         public const int PropModeReplace = 0;
         public const uint XkbUseCoreKbd = 0x0100;
         public static readonly IntPtr SubstructureNotifyMask = (IntPtr)(1L << 19);
@@ -426,6 +612,27 @@ namespace RomCon
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct XKeyEvent
+        {
+            public int type;
+            public nuint serial;
+            public int send_event;
+            public IntPtr display;
+            public IntPtr window, root, subwindow;
+            public nuint time;
+            public int x, y, x_root, y_root;
+            public uint state, keycode;
+            public int same_screen;
+        }
+
+        /// <summary>Room for any event: Xlib's XEvent is 24 longs.</summary>
+        [StructLayout(LayoutKind.Sequential, Size = 192)]
+        public struct XEvent
+        {
+            public int type;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct XkbStateRec
         {
             public byte group;
@@ -443,6 +650,8 @@ namespace RomCon
         [DllImport(LibX11)] public static extern int XFlush(IntPtr display);
         [DllImport(LibX11)] public static extern int XSync(IntPtr display, int discard);
         [DllImport(LibX11)] public static extern int XFree(IntPtr data);
+        [DllImport(LibX11)] public static extern int XPending(IntPtr display);
+        [DllImport(LibX11)] public static extern int XNextEvent(IntPtr display, out XEvent ev);
 
         [DllImport(LibX11)]
         public static extern int XGetWindowProperty(IntPtr display, IntPtr window, IntPtr property, nint offset, nint length, int delete,
@@ -457,11 +666,15 @@ namespace RomCon
         [DllImport(LibX11)] public static extern IntPtr XkbKeycodeToKeysym(IntPtr display, byte keycode, int group, int level);
         [DllImport(LibX11)] public static extern int XkbGetState(IntPtr display, uint deviceSpec, out XkbStateRec state);
 
+        [DllImport(LibX11)] public static extern uint XkbKeysymToModifiers(IntPtr display, IntPtr keysym);
+        [DllImport(LibX11)] public static extern int XLookupString(ref XKeyEvent ev, byte[] buffer, int size, out IntPtr keysym, IntPtr status);
+
         [DllImport(LibXtst)] public static extern int XTestQueryExtension(IntPtr display, out int eventBase, out int errorBase, out int major, out int minor);
         [DllImport(LibXtst)] public static extern int XTestFakeKeyEvent(IntPtr display, uint keycode, int isPress, nuint delay);
         [DllImport(LibXtst)] public static extern int XTestFakeButtonEvent(IntPtr display, uint button, int isPress, nuint delay);
         [DllImport(LibXtst)] public static extern int XTestFakeRelativeMotionEvent(IntPtr display, int dx, int dy, nuint delay);
 
         [DllImport(LibXkbCommon)] public static extern uint xkb_keysym_to_utf32(uint keysym);
+        [DllImport(LibXkbCommon)] public static extern uint xkb_utf32_to_keysym(uint codepoint);
     }
 }

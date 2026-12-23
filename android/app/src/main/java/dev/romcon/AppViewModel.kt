@@ -38,6 +38,7 @@ import dev.romcon.net.Proto
 import dev.romcon.net.RemoteException
 import dev.romcon.net.RemoteSession
 import dev.romcon.net.isPrivateLanIp
+import dev.romcon.net.openInBackground
 import dev.romcon.update.UpdateStage
 import dev.romcon.update.UpdateStatus
 import dev.romcon.update.Updates
@@ -235,18 +236,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 results.forEach { merged[it.fingerprint] = FoundPc(it, now) }
                 merged.values.filter { now - it.seenAt < 12_000 }.sortedBy { it.pc.name.lowercase() }
             }
-            followMovedPcs(results)
+            val moved = withContext(Dispatchers.IO) { movedPcs(results) }
+            // Checking took a moment, in which a PC may have been renamed or removed: only its address is news.
+            moved.forEach { new -> _pcs.value.firstOrNull { it.id == new.id }?.let { upsert(it.copy(host = new.host, port = new.port)) } }
             delay(3000)
         }
     }
 
-    /** A paired PC that got a new LAN address from the router keeps working without re-adding it. */
-    private fun followMovedPcs(results: List<DiscoveredPc>) {
-        val moved = _pcs.value.mapNotNull { pc ->
-            val seen = results.firstOrNull { it.fingerprint == pc.fingerprint } ?: return@mapNotNull null
-            if ((seen.host != pc.host || seen.port != pc.port) && isPrivateLanIp(pc.host)) pc.copy(host = seen.host, port = seen.port) else null
-        }
-        moved.forEach(::upsert)
+    /**
+     * Blocking. Paired PCs that got a new LAN address from the router, which keep working without re-adding them. A broadcast
+     * reply only says where a PC might be, so its certificate is checked there before the saved address is given up.
+     */
+    private fun movedPcs(results: List<DiscoveredPc>): List<SavedPc> = _pcs.value.mapNotNull { pc ->
+        if (!isPrivateLanIp(pc.host)) return@mapNotNull null
+        val seen = results.filter { it.fingerprint == pc.fingerprint }
+        if (seen.any { it.host == pc.host && it.port == pc.port }) return@mapNotNull null
+        val found = seen.firstOrNull { runCatching { RemoteSession.open(it.host, it.port, pc.fingerprint).close() }.isSuccess }
+        found?.let { pc.copy(host = it.host, port = it.port) }
     }
 
     /** The PC's address from a recent broadcast reply, which beats a saved address that may be out of date. */
@@ -320,8 +326,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _pairing.value = p.copy(busy = true, error = null)
         pairJob = viewModelScope.launch {
             try {
-                val (s, welcome) = withContext(Dispatchers.IO) {
-                    val opened = RemoteSession.open(p.host, p.port, fingerprint)
+                val (s, welcome) = openInBackground { keep ->
+                    val opened = keep(RemoteSession.open(p.host, p.port, fingerprint))
                     opened to opened.hello(deviceId, deviceName, Proto.AUTH_PIN, pin.trim())
                 }
                 val existing = _pcs.value.firstOrNull { it.id == p.replaceId } ?: _pcs.value.firstOrNull { it.fingerprint == fingerprint }
@@ -389,10 +395,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ready = null
             } else {
                 _conn.value = ConnState.Connecting(pc, attempt, lastError)
-                val (host, port) = lanAddressFor(pc) ?: (pc.host to pc.port)
+                val saved = pc.host to pc.port
+                val seen = lanAddressFor(pc) ?: saved
                 try {
-                    s = withContext(Dispatchers.IO) {
-                        val opened = RemoteSession.openPaired(host, port, pc.fingerprint)
+                    s = openInBackground { keep ->
+                        var host = seen.first
+                        val opened = keep(
+                            try {
+                                RemoteSession.openPaired(seen.first, seen.second, pc.fingerprint)
+                            } catch (e: RemoteException) {
+                                // Anything on the network can answer a broadcast in the PC's name, but only the PC has its
+                                // certificate. Don't let a wrong answer keep the phone from the address it knows.
+                                if (seen == saved) throw e
+                                host = pc.host
+                                RemoteSession.openPaired(pc.host, pc.port, pc.fingerprint)
+                            },
+                        )
                         val welcome = opened.hello(deviceId, deviceName, Proto.AUTH_TOKEN, pc.token)
                         pc = pc.copy(
                             name = welcome.serverName.ifBlank { pc.name },
@@ -833,6 +851,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val mods = takeMods() or extraMods
         s.key(vk, Proto.KEY_TAP, mods)
         mirror { it.key(vk, mods) }
+    }
+
+    /** The key that types [char] in the PC's layout, tapped with the latched modifiers plus [extraMods]. */
+    fun charKey(char: Char, extraMods: Int) {
+        val s = session ?: return
+        s.charWithMods(char, takeMods() or extraMods)
+        mirror { TypedLine.EMPTY }
     }
 
     /** A fixed shortcut such as Ctrl+C; ignores and clears one-shot latches. */

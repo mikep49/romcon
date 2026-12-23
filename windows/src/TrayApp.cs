@@ -25,7 +25,8 @@ namespace RomCon
         readonly ToolStripMenuItem pauseItem;
         readonly RegisteredWaitHandle showWait;
         readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 10000 };
-        bool exiting, updateBalloon, updateAnnounced;
+        bool exiting, updateBalloon;
+        Version updateAnnounced; // the newest version the user has been told about
 
         public readonly Updater Updater = new Updater();
 
@@ -104,12 +105,12 @@ namespace RomCon
             if (!options.Minimized || firstRun) ShowWindow();
             RefreshTray();
 
-            // Look for a newer RomCon once it has settled in, which also gives the network time to come up after signing in.
+            // Look for a newer RomCon every day, first once it has settled in, which also gives the network time to come up after signing in.
             Updater.CleanUpInBackground();
             updateTimer.Tick += (s, e) =>
             {
-                updateTimer.Stop();
-                Updater.Check(true);
+                updateTimer.Interval = 60 * 60 * 1000;
+                Updater.CheckIfDue();
             };
             updateTimer.Start();
 
@@ -268,12 +269,12 @@ namespace RomCon
             Exit();
         }
 
-        /// <summary>Tells the user once when the check at startup finds a newer version.</summary>
+        /// <summary>Tells the user once about each newer version that RomCon's own checks find.</summary>
         void AnnounceUpdate()
         {
             var status = Updater.Status;
-            if (updateAnnounced || !status.Automatic || status.Stage != UpdateStage.Available) return;
-            updateAnnounced = true;
+            if (!status.Automatic || status.Stage != UpdateStage.Available || status.Latest.Version.Equals(updateAnnounced)) return;
+            updateAnnounced = status.Latest.Version;
             ShowBalloon("RomCon " + status.Latest.Version + " is available. Click here to update.", true);
         }
 

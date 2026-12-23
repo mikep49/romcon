@@ -15,7 +15,9 @@ import dev.romcon.net.UacPrompt
 
 /**
  * A UAC prompt on the PC, shown as a notification while the app isn't, with Yes and No buttons. Yes only works
- * once the phone is unlocked, so whoever picks up a locked phone can't approve anything on the PC.
+ * once the phone is unlocked, so whoever picks up a locked phone can't approve anything on the PC. Android 12 and newer
+ * see to that when told to ([Notification.Action.Builder.setAuthenticationRequired]). Older ones only make sure of it
+ * before opening an activity, so there Yes goes through [UacYesActivity]. [MediaLinkService] checks once more.
  *
  * The buttons come back to [MediaLinkService] as [ACTION_YES] and [ACTION_NO], with the prompt's id in [EXTRA_ID].
  */
@@ -29,6 +31,10 @@ internal class UacNotifications(private val context: Context) {
         const val EXTRA_ID = "id"
 
         private const val CHANNEL_UAC = "uac"
+
+        /** What tells [MediaLinkService] the answer. */
+        fun answer(context: Context, action: String, id: Int): Intent =
+            Intent(context, MediaLinkService::class.java).setAction(action).putExtra(EXTRA_ID, id)
 
         fun createChannel(context: Context) {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -81,12 +87,13 @@ internal class UacNotifications(private val context: Context) {
     }
 
     private fun action(label: String, action: String, id: Int, unlocked: Boolean): Notification.Action {
-        val intent = PendingIntent.getService(
-            context,
-            if (action == ACTION_YES) 1 else 2,
-            Intent(context, MediaLinkService::class.java).setAction(action).putExtra(EXTRA_ID, id),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val request = if (action == ACTION_YES) 1 else 2
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val intent = if (unlocked && Build.VERSION.SDK_INT < 31) {
+            PendingIntent.getActivity(context, request, UacYesActivity.intent(context, id), flags)
+        } else {
+            PendingIntent.getService(context, request, answer(context, action, id), flags)
+        }
         val builder = Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_stat_romcon), label, intent)
         if (unlocked && Build.VERSION.SDK_INT >= 31) builder.setAuthenticationRequired(true)
         return builder.build()

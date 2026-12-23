@@ -8,7 +8,9 @@ plugins {
 
 android {
     namespace = "dev.romcon"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.romcon"
@@ -57,7 +59,13 @@ android {
         unitTests.all { test ->
             // The live-server test only runs when pointed at a RomCon PC (see LiveServerTest).
             listOf("ROMCON_TEST_HOST", "ROMCON_TEST_PORT", "ROMCON_TEST_PIN").forEach { name ->
-                System.getenv(name)?.let { test.environment(name, it) }
+                val value = System.getenv(name)
+                value?.let { test.environment(name, it) }
+                // Gradle must run the tests again when these change. What a PC answers can change without them, too.
+                test.inputs.property(name, value).optional(true)
+            }
+            if (System.getenv("ROMCON_TEST_HOST") != null) {
+                test.outputs.upToDateWhen { false }
             }
         }
     }

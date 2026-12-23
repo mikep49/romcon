@@ -45,6 +45,7 @@ namespace RomCon
         readonly TextBlock pinExpiry = new TextBlock("", Ui.Small, Tone.OnPrimaryC, true) { Surface = Surface.PrimaryC };
         readonly FlatButton stopButton = new FlatButton { Text = "Stop pairing", Surface = Surface.PrimaryC };
         bool pairingShown;
+        Size smallest; // the window can't be made smaller than this
 
         // Home: how to connect
         readonly TextBlock connectHeading = new TextBlock("Connect from the RomCon app", Ui.Strong);
@@ -100,7 +101,7 @@ namespace RomCon
             Font = Ui.Body;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(S(860), S(584));
-            MinimumSize = SizeFromClientSize(new Size(MinClientWidth, MinClientHeight));
+            smallest = SizeFromClientSize(new Size(MinClientWidth, MinClientHeight));
             ShowInTaskbar = true;
 
             BuildTabs();
@@ -580,7 +581,24 @@ namespace RomCon
             int needed = Math.Max(MinClientHeight, tabBar.Height + Math.Max(homeNeeds, settingsNeeds));
             var min = SizeFromClientSize(new Size(MinClientWidth, needed));
             min.Height = Math.Min(min.Height, Screen.FromControl(this).WorkingArea.Height);
-            if (MinimumSize != min) MinimumSize = min;
+            if (min == smallest) return;
+            smallest = min;
+            if (Width < min.Width || Height < min.Height) Size = new Size(Math.Max(Width, min.Width), Math.Max(Height, min.Height));
+        }
+
+        /// <summary>
+        /// Tells Windows how small the window may get. The form's own MinimumSize would do that too, but setting it activates the
+        /// window, even a hidden one. The size changes when a phone connects, say, and that must not take the keyboard away from
+        /// the program in front, which the phone is about to type into.
+        /// </summary>
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg != Native.WM_GETMINMAXINFO) return;
+            var info = (Native.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(Native.MINMAXINFO));
+            info.minTrackWidth = smallest.Width;
+            info.minTrackHeight = smallest.Height;
+            Marshal.StructureToPtr(info, m.LParam, false);
         }
 
         // ---- Live state ----

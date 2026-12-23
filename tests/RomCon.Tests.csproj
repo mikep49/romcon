@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Tests for the two PC apps. The ones in shared/ run on both: on Linux against the Linux app (dotnet test tests), and on Windows
+    against windows\bin\RomCon.exe, which windows\build.ps1 has to have built first.
+  -->
+  <PropertyGroup>
+    <OnWindows Condition="'$(OS)' == 'Windows_NT'">true</OnWindows>
+    <TargetFramework Condition="'$(OnWindows)' == 'true'">net48</TargetFramework>
+    <TargetFramework Condition="'$(OnWindows)' != 'true'">net10.0</TargetFramework>
+    <RootNamespace>RomCon.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- Each of these tests runs on the system it is for. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- The Linux app is published self-contained, which these tests needn't be. -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="shared/*.cs" />
+    <Compile Include="linux/*.cs" Condition="'$(OnWindows)' != 'true'" />
+    <Compile Include="windows/*.cs" Condition="'$(OnWindows)' == 'true'" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OnWindows)' != 'true'">
+    <ProjectReference Include="../linux/RomCon.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(OnWindows)' == 'true'">
+    <Reference Include="RomCon">
+      <HintPath>../windows/bin/RomCon.exe</HintPath>
+    </Reference>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

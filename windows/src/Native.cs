@@ -143,6 +143,16 @@ namespace RomCon
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_FRAMECHANGED = 0x0020;
 
+        public const int WM_GETMINMAXINFO = 0x0024;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MINMAXINFO
+        {
+            public int reservedX, reservedY;
+            public int maxWidth, maxHeight, maxLeft, maxTop;
+            public int minTrackWidth, minTrackHeight, maxTrackWidth, maxTrackHeight;
+        }
+
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 

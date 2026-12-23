@@ -102,7 +102,8 @@ fun HomeScreen(vm: AppViewModel) {
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { addDialog = true },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                // The button leaves its text out for screen readers, and goes by the icon's description instead.
+                icon = { Icon(Icons.Filled.Add, contentDescription = "Add by address") },
                 text = { Text("Add by address") },
             )
         },
@@ -320,7 +321,7 @@ private fun EmptyHint(hasSaved: Boolean) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Looking for PCs running RomCon…", style = MaterialTheme.typography.bodyMedium)
             Text(
-                "1. Start RomCon on your Windows PC.\n2. Keep this phone on the same Wi-Fi. The PC appears here; tap it to pair.",
+                "1. Start RomCon on your Windows or Linux PC.\n2. Keep this phone on the same Wi-Fi. The PC appears here; tap it to pair.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

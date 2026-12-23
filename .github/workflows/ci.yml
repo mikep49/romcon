@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+
+jobs:
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Unit tests and lint
+        run: ./gradlew --console=plain testDebugUnitTest lintDebug
+      # Shrunk with R8, which can break what works in a debug build. Signed with the debug key here.
+      - name: Release build
+        run: ./gradlew --console=plain assembleRelease
+
+  linux:
+    name: Linux app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: X server to test typing with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb x11-xkb-utils libxtst6 libxkbcommon0 libice6 libsm6 libfontconfig1
+      - name: Tests
+        run: xvfb-run -a dotnet test tests
+      - name: Build
+        run: dotnet publish linux/RomCon.csproj -c Release -r linux-x64 --self-contained --artifacts-path "$RUNNER_TEMP/build" -o "$RUNNER_TEMP/romcon"
+      - name: Phone app's networking against this app
+        run: xvfb-run -a tests/live.sh "$RUNNER_TEMP/romcon/RomCon"
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: .\windows\build.ps1
+      - name: Tests
+        run: dotnet test tests

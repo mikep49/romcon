@@ -24,6 +24,8 @@
     <ServerGarbageCollector>false</ServerGarbageCollector>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+    <!-- build.sh keeps its own build here, with generated source files that aren't part of this one. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);build/**</DefaultItemExcludes>
     <AvaloniaVersion>11.3.23</AvaloniaVersion>
   </PropertyGroup>
 
@@ -38,8 +40,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The wire format is shared with the Windows app, so the two can't drift apart. -->
-    <Compile Include="../windows/src/Protocol.cs" Link="src/Protocol.cs" />
+    <!-- What the two PC apps have in common, so a fix in one reaches the other. -->
+    <Compile Include="../shared/src/*.cs" LinkBase="shared" />
     <AvaloniaResource Include="assets/fonts/*.ttf" />
     <EmbeddedResource Include="assets/romcon.png" LogicalName="RomCon.icon.png" />
     <EmbeddedResource Include="assets/romcon.svg" LogicalName="RomCon.icon.svg" />

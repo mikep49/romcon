@@ -27,7 +27,8 @@ if (-not (Test-Path $icon)) { & (Join-Path $root 'tools\make-icon.ps1') -Out $ic
 
 $compiler = Find-Compiler
 New-Item -ItemType Directory -Force $out | Out-Null
-$sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName }
+# The app's own files, and those it shares with the Linux app.
+$sources = (Join-Path $root 'src'), (Join-Path (Split-Path $root) 'shared\src') | ForEach-Object { Get-ChildItem $_ -Filter *.cs } | ForEach-Object { $_.FullName }
 $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Security.dll', 'System.Runtime.dll', 'System.ServiceProcess.dll',
     'Microsoft.CSharp.dll', 'System.Web.Extensions.dll',
     # Lets C# subscribe to the events of the Windows media APIs below.
