@@ -35,6 +35,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Not exported: another app must not be able to say Yes to the PC. -->
+        <activity
+            android:name=".media.UacYesActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".media.MediaLinkService"
             android:exported="false"

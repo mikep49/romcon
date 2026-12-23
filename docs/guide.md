@@ -94,7 +94,7 @@ Both apps offer System default, Light, Dark and OLED black. On the PC, the theme
 
 Both apps look for a newer release on this repository's [releases page](https://github.com/mikep49/romcon/releases) and install it for you. Your settings and paired phones carry over.
 
-- **On the PC**, RomCon checks a few seconds after it starts. When there's a new version, a notification says so. Click it, or open the **Settings** tab, and click **Update to …**. RomCon downloads the new `RomCon.exe`, puts it in place of the old one and restarts. **Check for updates** on the Settings tab checks again. If RomCon can't change the folder it's in (for example a folder under `C:\Program Files` while it runs without administrator rights), it offers to open the download page instead.
+- **On the PC**, RomCon checks a few seconds after it starts, and once a day while it keeps running. When there's a new version, a notification says so. Click it, or open the **Settings** tab, and click **Update to …**. RomCon downloads the new `RomCon.exe`, puts it in place of the old one and restarts. **Check for updates** on the Settings tab checks again. If RomCon can't change the folder it's in (for example a folder under `C:\Program Files` while it runs without administrator rights), it offers to open the download page instead.
 - **On the phone**, the app checks each time it opens. A new version shows a card on the home screen. Tap **Update**, or **Not now** to hide it until the app opens again. Settings, Updates, has the same and a **Check for updates** button. The app downloads the new APK and opens Android's installer on it. The first time, Android asks you to allow RomCon to install apps.
 - [Obtainium](https://obtainium.imranr.dev/) works as well, if you'd rather it kept the phone app up to date.
 
@@ -158,6 +158,7 @@ The [Security](#security) section says what the rule allows.
   - Win+R opens the run dialog (KRunner on KDE).
 
   Shortcuts that are the same on Linux, like Ctrl+C or Alt+F4, go through as they are.
+- **Typing** uses the keys of the PC's current keyboard layout. On X11, characters that layout doesn't have, such as emoji or another alphabet, work too. A virtual keyboard has only the layout's keys, so on Wayland those characters are left out.
 - **Lock PC** asks the desktop to lock the screen through systemd-logind, or through its screen saver if that doesn't work.
 - **Media controls** show what any player that supports MPRIS is playing, which covers browsers, Spotify, VLC and most others. That's the same list GNOME's and KDE's own media controls show. Volume is the default output's, read and set through PipeWire (`wpctl`) or PulseAudio (`pactl`). RomCon hears about volume changes through `pactl`, which works with both. Without it, RomCon checks what's playing every second while a phone shows media controls.
 - **Desktop buttons** on the phone show the desktop's workspaces.
@@ -186,7 +187,8 @@ UDP 50506 is only for finding the PC on the same Wi-Fi. Without it, add the PC b
 ### Building
 
 - **Windows app**: run `windows\build.ps1`. It compiles `windows\bin\RomCon.exe` against the .NET Framework 4.8 that comes with Windows, so it needs only a C# compiler: Visual Studio or its Build Tools with the C# workload, or the .NET SDK.
-- **Linux app**: on an x86-64 Linux (WSL works), run `linux/build.sh`. It builds `linux/bin/RomCon-x86_64.AppImage` with the .NET 10 SDK (set `DOTNET` to its `dotnet` if that isn't on the `PATH`). The first time, it downloads `appimagetool` and the AppImage runtime into `linux/build`. The app is C# with Avalonia for the window, and it shares `windows/src/Protocol.cs` with the Windows app. `dotnet build linux` also compiles it on Windows, to check for errors.
+- **Linux app**: on an x86-64 Linux (WSL works), run `linux/build.sh`. It builds `linux/bin/RomCon-x86_64.AppImage` with the .NET 10 SDK (set `DOTNET` to its `dotnet` if that isn't on the `PATH`). The first time, it downloads `appimagetool` and the AppImage runtime into `linux/build`. The app is C# with Avalonia for the window. `dotnet build linux` also compiles it on Windows, to check for errors.
+- **Both PC apps** compile in `shared/src`: the server, the protocol, pairing, settings and the updater. It has to stay C# that both .NET Framework 4.8 and .NET 10 take. What an app does its own way is in the files of its `src` folder named `…Platform.cs`.
 - **Android app**: `cd android`, then `.\gradlew.bat assembleDebug`. It needs JDK 21 or newer (Android Studio's bundled one works) and the Android SDK. `assembleRelease` signs with the key described in `~/.romcon/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; `ROMCON_KEYSTORE_PROPERTIES` points elsewhere), or with the debug key if there's no such file.
 
 ### Releases
@@ -218,6 +220,13 @@ The wire format is in [protocol.md](protocol.md).
 
 On Linux, `--version` prints the version, and setting `ROMCON_INPUT` to `xtest` or `uinput` picks how input is sent, whatever the desktop.
 
+### Tests
+
+- **PC apps**: `dotnet test tests`. On Linux it tests the Linux app. The tests that type into a window need an X server and `setxkbmap`, and are skipped without a display; `xvfb-run -a dotnet test tests` runs them without disturbing your own. On Windows it tests `windows\bin\RomCon.exe`, so run `windows\build.ps1` first. The ones in `tests/shared` run on both.
+- **Android app**: `./gradlew testDebugUnitTest lintDebug` in `android`.
+
+GitHub runs all of these on every pull request and every push to `master` (`.github/workflows/ci.yml`).
+
 ### Testing against a real server
 
 The Android unit tests include `LiveServerTest`, which pairs with and drives a real PC server through the app's own networking code. It's skipped unless you point it at one:
@@ -230,4 +239,4 @@ $env:ROMCON_TEST_HOST="127.0.0.1"; $env:ROMCON_TEST_PORT="50599"; $env:ROMCON_TE
 .\gradlew.bat testDebugUnitTest
 ```
 
-The same works against the Linux app, run with the same flags: in WSL, use the WSL address (`hostname -I`) as `ROMCON_TEST_HOST`, so UDP reaches it too.
+On Linux, `tests/live.sh <RomCon>` does all that by itself, given the published program or the AppImage. From Windows, the same works against the Linux app run with the same flags: in WSL, use the WSL address (`hostname -I`) as `ROMCON_TEST_HOST`, so UDP reaches it too.

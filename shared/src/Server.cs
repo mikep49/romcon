@@ -126,28 +126,29 @@ namespace RomCon
     }
 
     /// <summary>
-    /// Accepts phones over TLS, checks they are paired, and feeds their input to Windows.
+    /// Accepts phones over TLS, checks they are paired, and feeds their input to the desktop.
     /// A phone may also send pointer movement over UDP on the same port number (see PointerChannel).
     /// Besides those control connections, a phone can keep a media link open in the background: the PC tells it
     /// what's playing, and it sends back play, pause, skip and volume from its lock screen.
+    /// The Windows and Linux apps share this. What differs between them is in each one's own ServerPlatform.cs.
     /// </summary>
-    sealed class RemoteServer
+    sealed partial class RemoteServer
     {
         const int HandshakeTimeoutMs = 15000;
         const int HelloTimeoutMs = 120000; // the phone may still be waiting for the user to type the PIN
         const int IdleTimeoutMs = 20000;   // phones ping every few seconds
         const int UdpSyncWaitMs = 40;      // how long a click or key waits for a datagram sent just before it
-        const int MediaKeepAliveMs = 5 * 60 * 1000; // a sleeping phone doesn't ping, so TCP checks on it now and then
+        const int MediaKeepAliveSeconds = 5 * 60; // a sleeping phone doesn't ping, so TCP checks on it now and then
+        // Connections that haven't been let in yet, each of which takes a thread. The limit for one address is well above
+        // what a phone uses, and keeps one device on the network from using up everybody's.
+        const int MaxWaiting = 64, MaxWaitingPerAddress = 8;
 
         readonly Config config;
         readonly X509Certificate2 certificate;
         readonly InputInjector injector;
         readonly MediaWatcher media;
         readonly VirtualDesktops desktops;
-        readonly UacWatcher uac;
         readonly PcClipboard clipboard;
-        readonly object uacSend = new object();
-        readonly object uacWatch = new object();
         readonly List<ClientSession> sessions = new List<ClientSession>();
         readonly List<ClientSession> mediaLinks = new List<ClientSession>();
         readonly HashSet<string> mediaAnnounced = new HashSet<string>();
@@ -157,6 +158,7 @@ namespace RomCon
         TcpListener listener;
         UdpClient discovery;
         UdpClient pointerSocket;
+        readonly Dictionary<IPAddress, int> waiting = new Dictionary<IPAddress, int>();
         volatile bool running;
         volatile bool paused;
 
@@ -169,7 +171,7 @@ namespace RomCon
         public event Action Changed;
         public event Action<ClientSession> Connected;
 
-        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media, UacWatcher uac, PcClipboard clipboard)
+        public RemoteServer(Config config, X509Certificate2 certificate, InputInjector injector, MediaWatcher media, PcClipboard clipboard)
         {
             this.config = config;
             this.certificate = certificate;
@@ -182,8 +184,6 @@ namespace RomCon
             media.Changed += PushMedia;
             desktops = new VirtualDesktops(injector);
             desktops.Changed += PushDesktops;
-            this.uac = uac;
-            uac.Changed += PushUac;
         }
 
         public int Port => config.Port;
@@ -308,7 +308,12 @@ namespace RomCon
             try { listener?.Stop(); } catch { }
             try { discovery?.Close(); } catch { }
             try { pointerSocket?.Close(); } catch { }
-            foreach (var s in Sessions.Concat(MediaLinks)) s.Close();
+            foreach (var s in Sessions.Concat(MediaLinks))
+            {
+                // Let go of what the phone holds down here, not on its own thread, which may not get to it before RomCon exits.
+                s.Input.End();
+                s.Close();
+            }
         }
 
         public void Disconnect(string deviceId)
@@ -331,19 +336,52 @@ namespace RomCon
                     Thread.Sleep(200);
                     continue;
                 }
-                // Input goes into Windows on this thread, so it runs ahead of busy programs (see Program.KeepResponsive).
-                new Thread(() => Serve(client)) { IsBackground = true, Name = "client", Priority = ThreadPriority.Highest }.Start();
+                IPAddress from;
+                try
+                {
+                    from = ((IPEndPoint)client.Client.RemoteEndPoint).Address;
+                }
+                catch (Exception)
+                {
+                    client.Close(); // gone already
+                    continue;
+                }
+                if (!StartWaiting(from))
+                {
+                    client.Close();
+                    continue;
+                }
+                new Thread(() => Serve(client, from)) { IsBackground = true, Name = "client", Priority = InputPriority }.Start();
             }
         }
 
-        void Serve(TcpClient tcp)
+        bool StartWaiting(IPAddress from)
         {
-            string address = "?";
+            lock (waiting)
+            {
+                waiting.TryGetValue(from, out int count);
+                if (count >= MaxWaitingPerAddress || waiting.Values.Sum() >= MaxWaiting) return false;
+                waiting[from] = count + 1;
+                return true;
+            }
+        }
+
+        void StopWaiting(IPAddress from)
+        {
+            lock (waiting)
+            {
+                if (waiting[from] == 1) waiting.Remove(from);
+                else waiting[from]--;
+            }
+        }
+
+        void Serve(TcpClient tcp, IPAddress from)
+        {
+            string address = (from.IsIPv4MappedToIPv6 ? from.MapToIPv4() : from).ToString();
             ClientSession session = null;
+            bool admitted = false;
             try
             {
-                var remote = (IPEndPoint)tcp.Client.RemoteEndPoint;
-                address = remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4().ToString() : remote.Address.ToString();
                 tcp.NoDelay = true;
                 tcp.SendTimeout = 5000;
                 tcp.ReceiveTimeout = HandshakeTimeoutMs;
@@ -351,7 +389,7 @@ namespace RomCon
                 using (tcp)
                 using (var ssl = new SslStream(tcp.GetStream(), false))
                 {
-                    ssl.AuthenticateAsServer(certificate, false, SslProtocols.Tls12, false);
+                    Authenticate(ssl);
                     tcp.ReceiveTimeout = HelloTimeoutMs;
 
                     Frame hello = FrameIO.Read(ssl);
@@ -360,7 +398,7 @@ namespace RomCon
 
                     int version = hello.U8();
                     string deviceId = hello.Str();
-                    string deviceName = hello.Str();
+                    string deviceName = Config.CleanName(hello.Str()); // it goes into the log, so nothing but one line of text
                     int mode = hello.U8();
                     string secret = hello.Str();
                     int role = hello.HasMore ? hello.U8() : Proto.RoleControl; // phones from before media links send no role
@@ -406,6 +444,8 @@ namespace RomCon
                         throw new InvalidDataException("Unknown auth mode " + mode);
                     }
 
+                    admitted = true;
+                    StopWaiting(from);
                     session = new ClientSession(tcp, ssl, address, new InputState(injector))
                     {
                         DeviceId = deviceId,
@@ -430,7 +470,7 @@ namespace RomCon
                         }
                         SendDesktops(session, desktops.Current);
                         WatchUac();
-                        lock (uacSend) SendUac(session, UacNow);
+                        ShowUac(session);
                         Log.Info(deviceName + " connected from " + address + ".");
                         Connected?.Invoke(session);
                         tcp.ReceiveTimeout = IdleTimeoutMs;
@@ -464,6 +504,7 @@ namespace RomCon
             finally
             {
                 tcp.Close();
+                if (!admitted) StopWaiting(from);
                 if (session != null && session.MediaOnly)
                 {
                     lock (mediaLinks) mediaLinks.Remove(session);
@@ -479,7 +520,7 @@ namespace RomCon
                         lock (pointerChannels) pointerChannels.Remove(channel.Id);
                         channel.Dispose();
                     }
-                    session.Input.ReleaseAll();
+                    session.Input.End();
                     lock (sessions)
                     {
                         sessions.Remove(session);
@@ -518,8 +559,7 @@ namespace RomCon
                 }
                 else if (f.Type == Proto.UacAnswer)
                 {
-                    uint id = f.U32();
-                    uac.Answer(id, f.U8() != 0, s.DeviceName);
+                    AnswerUac(s, f);
                 }
                 return;
             }
@@ -586,11 +626,8 @@ namespace RomCon
                     desktops.SwitchTo(f.U8());
                     break;
                 case Proto.UacAnswer:
-                    {
-                        uint id = f.U32();
-                        uac.Answer(id, f.U8() != 0, s.DeviceName);
-                        break;
-                    }
+                    AnswerUac(s, f);
+                    break;
                 // Unknown types are ignored so newer phones can talk to older PCs.
             }
         }
@@ -634,36 +671,16 @@ namespace RomCon
 
         // ---------- UAC prompts ----------
 
-        /// <summary>The prompt phones should show: none while remote control is paused, since they couldn't answer it.</summary>
-        UacPrompt UacNow => paused ? null : uac.Current;
+        // Windows only: its ServerPlatform.cs has these. Without them the compiler leaves the calls out, so phones hear
+        // nothing of UAC from Linux, and an answer from one is ignored.
 
         /// <summary>Watches for prompts while any phone is connected, the app open or only its background media link.</summary>
-        void WatchUac()
-        {
-            // One at a time, so a phone leaving can't turn the watch off just after another arrived.
-            lock (uacWatch)
-            {
-                bool any;
-                lock (sessions) any = sessions.Count > 0;
-                if (!any) lock (mediaLinks) any = mediaLinks.Count > 0;
-                uac.Watching = any;
-            }
-        }
-
-        void PushUac()
-        {
-            lock (uacSend)
-            {
-                UacPrompt now = UacNow;
-                // Media links too, so a phone with RomCon closed can show the prompt as a notification.
-                foreach (var s in Sessions.Concat(MediaLinks)) SendUac(s, now);
-            }
-        }
-
-        static void SendUac(ClientSession s, UacPrompt p)
-        {
-            s.Send(new FrameBuilder(Proto.Uac).U32(p?.Id ?? 0).U8(p?.State ?? Proto.UacNone).Str(p?.Text ?? "").Build());
-        }
+        partial void WatchUac();
+        /// <summary>Tells every phone about the prompt that's open now, if any.</summary>
+        partial void PushUac();
+        /// <summary>Tells a phone that has just connected.</summary>
+        partial void ShowUac(ClientSession s);
+        partial void AnswerUac(ClientSession s, Frame f);
 
         // ---------- Media links ----------
 
@@ -684,11 +701,7 @@ namespace RomCon
 
             try
             {
-                var values = new byte[12];
-                BitConverter.GetBytes(1u).CopyTo(values, 0);
-                BitConverter.GetBytes((uint)MediaKeepAliveMs).CopyTo(values, 4);
-                BitConverter.GetBytes(10000u).CopyTo(values, 8);
-                s.Tcp.Client.IOControl(IOControlCode.KeepAliveValues, values, null);
+                KeepAlive(s.Tcp.Client);
             }
             catch (Exception)
             {
@@ -699,7 +712,7 @@ namespace RomCon
             if (first) Log.Info(s.DeviceName + " is ready to show this PC's media controls.");
             lock (mediaSend) SendMedia(s, MediaNow);
             WatchUac();
-            lock (uacSend) SendUac(s, UacNow);
+            ShowUac(s);
         }
 
         void PushMedia()
@@ -733,7 +746,7 @@ namespace RomCon
 
         void StartPointerSocket()
         {
-            if (!Gcm.TryInit(out string error))
+            if (!PointerCipher.Supported(out string error))
             {
                 Log.Info("UDP is off (" + error + "). Phones will use TCP for everything.");
                 return;
@@ -754,7 +767,7 @@ namespace RomCon
                     return;
                 }
             }
-            new Thread(PointerLoop) { IsBackground = true, Name = "pointer", Priority = ThreadPriority.Highest }.Start();
+            new Thread(PointerLoop) { IsBackground = true, Name = "pointer", Priority = InputPriority }.Start();
         }
 
         UdpClient BindPointerSocket(AddressFamily family)
@@ -764,9 +777,7 @@ namespace RomCon
             {
                 bool v6 = family == AddressFamily.InterNetworkV6;
                 if (v6) udp.Client.SetSocketOption(SocketOptionLevel.IPv6, SocketOptionName.IPv6Only, false);
-                // Stop Windows from failing the next Receive when a phone has gone away.
-                const int SIO_UDP_CONNRESET = -1744830452;
-                udp.Client.IOControl(SIO_UDP_CONNRESET, new byte[] { 0 }, null);
+                PrepareUdp(udp.Client);
                 udp.Client.Bind(new IPEndPoint(v6 ? IPAddress.IPv6Any : IPAddress.Any, config.Port));
                 return udp;
             }
@@ -839,6 +850,7 @@ namespace RomCon
                 if (!pointerChannels.TryGetValue(id, out s)) return;
             }
             PointerChannel channel = s.Pointer;
+            if (channel == null) return;
             byte[] plain = channel.Open(packet, out ulong counter);
             if (plain == null) return;
             if (!channel.Seen)
@@ -881,9 +893,7 @@ namespace RomCon
             {
                 discovery = new UdpClient();
                 discovery.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                // Stop Windows from failing the next Receive when a phone has already closed its socket.
-                const int SIO_UDP_CONNRESET = -1744830452;
-                discovery.Client.IOControl(SIO_UDP_CONNRESET, new byte[] { 0 }, null);
+                PrepareUdp(discovery.Client);
                 discovery.Client.Bind(new IPEndPoint(IPAddress.Any, Proto.DiscoveryPort));
             }
             catch (SocketException ex)

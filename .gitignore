@@ -6,6 +6,10 @@ linux/bin/
 linux/obj/
 linux/build/
 
+# Test build output
+tests/bin/
+tests/obj/
+
 # Android build output and local config
 android/.gradle/
 android/build/

@@ -1,6 +1,7 @@
 package dev.romcon.media
 
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -117,10 +118,8 @@ class MediaLinkService : Service() {
         when (val action = intent?.action) {
             null -> Unit
             ACTION_CLOCK -> MediaLink.clock.trySend(Unit)
-            UacNotifications.ACTION_YES, UacNotifications.ACTION_NO -> {
-                session?.answerUac(intent.getIntExtra(UacNotifications.EXTRA_ID, 0), action == UacNotifications.ACTION_YES)
-                uac.hide()
-            }
+            UacNotifications.ACTION_NO -> answerUac(intent, false)
+            UacNotifications.ACTION_YES -> scope.launch { if (unlocked()) answerUac(intent, true) }
             PcMediaControls.ACTION_DISMISSED -> {
                 dismissed = true
                 render()
@@ -348,6 +347,24 @@ class MediaLinkService : Service() {
         receivedAt = at
         if (!now.showing || (now.playing && !before.playing) || now.title != before.title) dismissed = false
         render()
+    }
+
+    private fun answerUac(answer: Intent, yes: Boolean) {
+        session?.answerUac(answer.getIntExtra(UacNotifications.EXTRA_ID, 0), yes)
+        uac.hide()
+    }
+
+    /**
+     * Whether the phone is unlocked, which a Yes needs. Android has the user unlock it before one gets here, but goes on for a
+     * moment to say it's locked while the lock screen leaves.
+     */
+    private suspend fun unlocked(): Boolean {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        repeat(30) {
+            if (!keyguard.isDeviceLocked) return true
+            delay(100)
+        }
+        return false
     }
 
     /** Shows the PC's UAC prompt, unless the app is on screen and connected to that PC, where it shows as a dialog. */

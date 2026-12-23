@@ -14,8 +14,7 @@ namespace RomCon
         public readonly byte[] Secret;
         public bool Seen; // a valid datagram has arrived; only the UDP thread touches it
 
-        readonly object gate = new object();
-        AesGcm aes;
+        readonly PointerCipher cipher;
 
         // Replay window: bit i is set once counter (highest - i) has been accepted.
         ulong highest;
@@ -28,12 +27,10 @@ namespace RomCon
         public PointerChannel(uint id)
         {
             Id = id;
-            Secret = RandomNumberGenerator.GetBytes(Proto.UdpKeySize);
-            aes = new AesGcm(Secret, Proto.UdpTagSize);
+            Secret = new byte[Proto.UdpKeySize];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(Secret);
+            cipher = new PointerCipher(Secret);
         }
-
-        /// <summary>Whether this system's OpenSSL can do AES-GCM, without which phones use TCP for everything.</summary>
-        public static bool Supported => AesGcm.IsSupported;
 
         /// <summary>
         /// Checks and decrypts one datagram. Returns null for anything forged, damaged or already seen.
@@ -49,20 +46,8 @@ namespace RomCon
             ulong behind = counter > highest ? 0 : highest - counter;
             if (counter <= highest && (behind >= 64 || (window & (1UL << (int)behind)) != 0)) return null;
 
-            var plain = new byte[length];
-            lock (gate)
-            {
-                if (aes == null) return null;
-                try
-                {
-                    aes.Decrypt(packet.AsSpan(0, Proto.UdpNonceSize), packet.AsSpan(Proto.UdpNonceSize, length),
-                        packet.AsSpan(packet.Length - Proto.UdpTagSize, Proto.UdpTagSize), plain);
-                }
-                catch (CryptographicException)
-                {
-                    return null;
-                }
-            }
+            byte[] plain = cipher.Open(packet, length);
+            if (plain == null) return null;
 
             if (counter > highest)
             {
@@ -108,11 +93,7 @@ namespace RomCon
 
         public void Dispose()
         {
-            lock (gate)
-            {
-                aes?.Dispose();
-                aes = null;
-            }
+            cipher.Dispose();
         }
     }
 }

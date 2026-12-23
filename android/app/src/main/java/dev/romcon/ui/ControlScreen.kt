@@ -192,6 +192,8 @@ fun ControlScreen(vm: AppViewModel) {
             override fun onText(text: String) = vm.type(text)
 
             override fun onKey(vk: Int, mods: Int) = vm.key(vk, mods)
+
+            override fun onCharKey(char: Char, mods: Int) = vm.charKey(char, mods)
         }
     }
 

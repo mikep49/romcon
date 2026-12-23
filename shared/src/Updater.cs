@@ -1,12 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Threading;
-using System.Web.Script.Serialization;
-using System.Windows.Forms;
 
 namespace RomCon
 {
@@ -15,10 +11,10 @@ namespace RomCon
     {
         public Version Version;
         public string PageUrl;
-        /// <summary>Where to download RomCon.exe, or null if the release doesn't have it.</summary>
-        public string ExeUrl;
-        /// <summary>The exe's SHA-256 as lower-case hex, or null if GitHub didn't say.</summary>
-        public string ExeSha256;
+        /// <summary>Where to download this PC's app, or null if the release doesn't have it.</summary>
+        public string Url;
+        /// <summary>The app's SHA-256 as lower-case hex, or null if GitHub didn't say.</summary>
+        public string Sha256;
     }
 
     enum UpdateStage { Idle, Checking, UpToDate, Available, Downloading, Failed }
@@ -32,47 +28,66 @@ namespace RomCon
         /// <summary>While downloading: how far it got, or -1 if the size isn't known.</summary>
         public int Percent = -1;
         public string Error;
-        /// <summary>True when the check was the one RomCon does by itself at startup.</summary>
+        /// <summary>True when the check was the one RomCon does by itself.</summary>
         public bool Automatic;
 
         public bool HasUpdate => Latest != null && Latest.Version > Updater.Current;
     }
 
     /// <summary>
-    /// Looks on GitHub for a newer RomCon and swaps the running exe for it. Windows lets a running exe be renamed but not
-    /// overwritten, so the old one moves aside to RomCon.exe.old, the new one takes its name, and RomCon restarts.
+    /// Looks on GitHub for a newer RomCon and puts it in place of the running one. How to download it, check it and swap it in
+    /// differs between Windows and Linux, and is in each app's UpdaterPlatform.cs.
     /// </summary>
-    sealed class Updater
+    sealed partial class Updater
     {
         const string Repo = "mikep49/romcon";
         const string LatestApi = "https://api.github.com/repos/" + Repo + "/releases/latest";
         public const string ReleasesPage = "https://github.com/" + Repo + "/releases/latest";
-        const string ExeAsset = "RomCon.exe";
 
         /// <summary>This RomCon's version, as major.minor.patch to match the release tags.</summary>
         public static readonly Version Current = Normalize(Assembly.GetExecutingAssembly().GetName().Version);
+
+        /// <summary>How often RomCon looks by itself, so one that's never restarted still hears of a new version.</summary>
+        static readonly TimeSpan CheckEvery = TimeSpan.FromDays(1);
 
         static string UserAgent => "RomCon/" + Current;
 
         volatile UpdateStatus status = new UpdateStatus { Stage = UpdateStage.Idle };
         int busy; // 1 while a check or download runs
+        DateTime answered = DateTime.MinValue; // when GitHub last told RomCon what the newest release is
 
         /// <summary>Raised on a background thread whenever <see cref="Status"/> changes.</summary>
         public event Action Changed;
 
         public UpdateStatus Status => status;
 
+        /// <summary>
+        /// Looks by itself if it hasn't had an answer for a day. Called when RomCon starts and every hour after that, so a check
+        /// that failed, because the PC was offline say, is tried again within the hour.
+        /// </summary>
+        public void CheckIfDue()
+        {
+            if (Due(DateTime.UtcNow, answered)) Check(true);
+        }
+
+        internal static bool Due(DateTime now, DateTime answered)
+        {
+            return now - answered >= CheckEvery || now < answered; // the clock may have been put back
+        }
+
         /// <summary>Asks GitHub for the newest release in the background. Does nothing while a check or download is running.</summary>
         public void Check(bool automatic)
         {
             if (Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
-            var latest = status.Latest;
+            var before = status;
+            var latest = before.Latest;
             Set(new UpdateStatus { Stage = UpdateStage.Checking, Latest = latest, Automatic = automatic });
             Run(() =>
             {
                 try
                 {
-                    var release = FetchLatest();
+                    var release = ParseRelease(FetchLatest());
+                    answered = DateTime.UtcNow;
                     bool newer = release.Version > Current;
                     Set(new UpdateStatus { Stage = newer ? UpdateStage.Available : UpdateStage.UpToDate, Latest = release, Automatic = automatic });
                     if (newer) Log.Info("RomCon " + release.Version + " is available (this is " + Current + ").");
@@ -80,13 +95,18 @@ namespace RomCon
                 catch (Exception ex)
                 {
                     Log.Info("Couldn't check for updates: " + Describe(ex));
+                    if (automatic && before.HasUpdate)
+                    {
+                        Set(before); // nobody asked, and the update it found earlier is still there
+                        return;
+                    }
                     Set(new UpdateStatus { Stage = UpdateStage.Failed, Latest = latest, Error = "Couldn't check for updates. " + Describe(ex), Automatic = automatic });
                 }
             });
         }
 
         /// <summary>
-        /// Downloads the new exe and puts it in place of this one. Calls <paramref name="installed"/> on the background thread
+        /// Downloads the new RomCon and puts it in place of this one. Calls <paramref name="installed"/> on the background thread
         /// once RomCon only needs restarting, or <paramref name="failed"/> with the reason if it couldn't update.
         /// </summary>
         public void Install(Action installed, Action<string> failed)
@@ -99,14 +119,14 @@ namespace RomCon
             {
                 try
                 {
-                    if (release.ExeUrl == null) throw new UpdateException("The new version doesn't include " + ExeAsset + ".");
+                    string target = Target();
+                    if (release.Url == null) throw new UpdateException("The new version doesn't include " + Asset + ".");
                     Log.Info("Downloading RomCon " + release.Version + ".");
-                    string exe = Application.ExecutablePath;
-                    string download = exe + ".download";
+                    string download = DownloadPath(target);
                     try
                     {
                         Download(release, download);
-                        Swap(exe, download);
+                        Replace(target, download);
                     }
                     finally
                     {
@@ -125,21 +145,6 @@ namespace RomCon
             });
         }
 
-        /// <summary>Deletes the exe an update left behind. It stays in use until the old RomCon has fully exited, so this keeps trying for a while.</summary>
-        public static void CleanUpInBackground()
-        {
-            string old = Application.ExecutablePath + ".old";
-            if (!File.Exists(old)) return;
-            Run(() =>
-            {
-                for (int i = 0; i < 30 && File.Exists(old); i++)
-                {
-                    if (TryDelete(old)) return;
-                    Thread.Sleep(1000);
-                }
-            });
-        }
-
         void Set(UpdateStatus next)
         {
             if (next.Stage != UpdateStage.Checking && next.Stage != UpdateStage.Downloading) Interlocked.Exchange(ref busy, 0);
@@ -154,26 +159,10 @@ namespace RomCon
             Changed?.Invoke();
         }
 
-        static Release FetchLatest()
-        {
-            var request = (HttpWebRequest)WebRequest.Create(LatestApi);
-            request.UserAgent = UserAgent;
-            request.Accept = "application/vnd.github+json";
-            request.Timeout = 15000;
-            request.ReadWriteTimeout = 15000;
-            string json;
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream()))
-            {
-                json = reader.ReadToEnd();
-            }
-            return ParseRelease(json);
-        }
-
         /// <summary>Reads GitHub's description of a release.</summary>
         public static Release ParseRelease(string json)
         {
-            var root = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+            var root = ParseJson(json) as Dictionary<string, object>;
             if (root == null) throw new UpdateException("GitHub's answer didn't make sense.");
             var version = ParseVersion(root.TryGetValue("tag_name", out object tag) ? tag as string : null);
             if (version == null) throw new UpdateException("The newest release has no version number.");
@@ -186,12 +175,12 @@ namespace RomCon
             {
                 foreach (var item in list)
                 {
-                    if (!(item is Dictionary<string, object> asset) || !(asset.TryGetValue("name", out object name) && ExeAsset.Equals(name as string, StringComparison.OrdinalIgnoreCase))) continue;
-                    release.ExeUrl = asset.TryGetValue("browser_download_url", out object download) ? download as string : null;
+                    if (!(item is Dictionary<string, object> asset) || !(asset.TryGetValue("name", out object name) && Asset.Equals(name as string, StringComparison.OrdinalIgnoreCase))) continue;
+                    release.Url = asset.TryGetValue("browser_download_url", out object download) ? download as string : null;
                     // GitHub gives each asset's digest as "sha256:<hex>".
                     if (asset.TryGetValue("digest", out object digest) && digest is string d && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                     {
-                        release.ExeSha256 = d.Substring(7).ToLowerInvariant();
+                        release.Sha256 = d.Substring(7).ToLowerInvariant();
                     }
                     break;
                 }
@@ -221,57 +210,6 @@ namespace RomCon
             return new Version(v.Major, v.Minor, Math.Max(0, v.Build));
         }
 
-        void Download(Release release, string path)
-        {
-            var request = (HttpWebRequest)WebRequest.Create(release.ExeUrl);
-            request.UserAgent = UserAgent;
-            request.Timeout = 30000;
-            request.ReadWriteTimeout = 30000;
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var input = response.GetResponseStream())
-            using (var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var sha = SHA256.Create())
-            {
-                long total = response.ContentLength, done = 0;
-                var buffer = new byte[81920];
-                int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    output.Write(buffer, 0, read);
-                    sha.TransformBlock(buffer, 0, read, null, 0);
-                    done += read;
-                    Downloading(release, total > 0 ? (int)(done * 100 / total) : -1);
-                }
-                sha.TransformFinalBlock(buffer, 0, 0);
-                if (total > 0 && done != total) throw new UpdateException("The download stopped part way.");
-                if (done < 1024) throw new UpdateException("The download is empty.");
-                if (release.ExeSha256 != null && Config.Hex(sha.Hash) != release.ExeSha256)
-                {
-                    throw new UpdateException("The download doesn't match the release, so it wasn't used.");
-                }
-            }
-        }
-
-        /// <summary>Moves the running exe aside and the new one into its place, putting the old one back if that fails.</summary>
-        static void Swap(string exe, string download)
-        {
-            string old = exe + ".old";
-            if (File.Exists(old) && !TryDelete(old))
-            {
-                old = exe + "." + DateTime.UtcNow.Ticks + ".old"; // the last update's is still in use
-            }
-            File.Move(exe, old);
-            try
-            {
-                File.Move(download, exe);
-            }
-            catch
-            {
-                File.Move(old, exe);
-                throw;
-            }
-        }
-
         static bool TryDelete(string path)
         {
             try
@@ -287,27 +225,6 @@ namespace RomCon
             {
                 return false;
             }
-        }
-
-        static string Describe(Exception ex)
-        {
-            if (ex is UpdateException) return ex.Message;
-            if (ex is UnauthorizedAccessException)
-            {
-                return "RomCon isn't allowed to change its own folder (" + Path.GetDirectoryName(Application.ExecutablePath) + ").";
-            }
-            if (ex is WebException web)
-            {
-                if (web.Response is HttpWebResponse http)
-                {
-                    if (http.StatusCode == HttpStatusCode.NotFound) return "There are no releases yet.";
-                    if ((int)http.StatusCode == 403 || (int)http.StatusCode == 429) return "GitHub is busy. Try again later.";
-                    return "GitHub answered " + (int)http.StatusCode + ".";
-                }
-                if (web.Status == WebExceptionStatus.NameResolutionFailure || web.Status == WebExceptionStatus.ConnectFailure) return "No internet connection.";
-                if (web.Status == WebExceptionStatus.Timeout) return "GitHub didn't answer.";
-            }
-            return ex.Message;
         }
 
         static void Run(Action action)

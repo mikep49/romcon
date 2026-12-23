@@ -17,16 +17,20 @@ namespace RomCon
         public DateTime LastSeenUtc;
     }
 
-    /// <summary>Settings and paired phones, kept as plain text files in %APPDATA%\RomCon.</summary>
-    sealed class Config
+    /// <summary>
+    /// Settings and paired phones, kept as plain text files: in %APPDATA%\RomCon on Windows, ~/.config/romcon on Linux. Each app
+    /// adds the settings only it has in its own ConfigPlatform.cs.
+    /// </summary>
+    sealed partial class Config
     {
         public readonly string Dir;
         public int Port = Proto.DefaultPort;
         /// <summary>Set when --port overrides the saved port, which RomCon then neither moves nor saves.</summary>
         public bool PortFromCommandLine;
-        public string ServerName = Environment.MachineName;
+        /// <summary>The port in settings.ini, written back in place of one given by --port.</summary>
+        int savedPort = Proto.DefaultPort;
+        public string ServerName = MachineName();
         public bool NotifyOnConnect = true;
-        public bool AlwaysAdmin;
         public ThemeMode Theme = ThemeMode.System;
 
         readonly List<PairedDevice> devices = new List<PairedDevice>();
@@ -42,7 +46,7 @@ namespace RomCon
 
         public static Config Load(string dir)
         {
-            Directory.CreateDirectory(dir);
+            Files.CreatePrivateDirectory(dir);
             var c = new Config(dir);
             if (File.Exists(c.SettingsPath))
             {
@@ -54,19 +58,19 @@ namespace RomCon
                     switch (key)
                     {
                         case "port":
-                            if (int.TryParse(value, out int p) && p > 0 && p < 65536) c.Port = p;
+                            if (int.TryParse(value, out int p) && p > 0 && p < 65536) c.Port = c.savedPort = p;
                             break;
                         case "name":
                             if (value.Length > 0) c.ServerName = value;
                             break;
                         case "notify":
-                            c.NotifyOnConnect = value != "0" && !value.Equals("false", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        case "admin":
-                            c.AlwaysAdmin = value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
+                            c.NotifyOnConnect = IsOn(value, c.NotifyOnConnect);
                             break;
                         case "theme":
                             if (Enum.TryParse(value, true, out ThemeMode mode) && Enum.IsDefined(typeof(ThemeMode), mode)) c.Theme = mode;
+                            break;
+                        default:
+                            c.ReadPlatformSetting(key, value);
                             break;
                     }
                 }
@@ -75,7 +79,7 @@ namespace RomCon
             {
                 foreach (string line in File.ReadAllLines(c.DevicesPath, Encoding.UTF8))
                 {
-                    string[] f = line.Split('\t');
+                    string[] f = line.TrimEnd('\r').Split('\t');
                     if (f.Length < 5 || f[0].Length == 0) continue;
                     c.devices.Add(new PairedDevice
                     {
@@ -90,16 +94,24 @@ namespace RomCon
             return c;
         }
 
+        static bool IsOn(string value, bool fallback)
+        {
+            if (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (value == "0" || value.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
+            return fallback;
+        }
+
         public void SaveSettings()
         {
             var sb = new StringBuilder();
             sb.AppendLine("# RomCon settings. Restart RomCon after editing by hand.");
-            sb.AppendLine("port=" + Port);
+            if (!PortFromCommandLine) savedPort = Port;
+            sb.AppendLine("port=" + savedPort);
             sb.AppendLine("name=" + ServerName);
             sb.AppendLine("notify=" + (NotifyOnConnect ? "1" : "0"));
             sb.AppendLine("theme=" + Theme.ToString().ToLowerInvariant());
-            sb.AppendLine("admin=" + (AlwaysAdmin ? "1" : "0"));
-            WriteAtomically(SettingsPath, sb.ToString());
+            WritePlatformSettings(sb);
+            Files.WriteAtomically(SettingsPath, sb.ToString());
         }
 
         public List<PairedDevice> Devices
@@ -120,7 +132,7 @@ namespace RomCon
                 var d = devices.FirstOrDefault(x => x.Id == deviceId);
                 if (d == null || string.IsNullOrEmpty(token)) return false;
                 if (!FixedTimeEquals(d.TokenHash, HashToken(token))) return false;
-                if (!string.IsNullOrWhiteSpace(deviceName)) d.Name = Clean(deviceName);
+                if (!string.IsNullOrWhiteSpace(deviceName)) d.Name = CleanName(deviceName);
                 d.LastSeenUtc = DateTime.UtcNow;
                 SaveDevicesLocked();
                 return true;
@@ -139,7 +151,7 @@ namespace RomCon
                 devices.Add(new PairedDevice
                 {
                     Id = Clean(deviceId),
-                    Name = Clean(string.IsNullOrWhiteSpace(deviceName) ? "Phone" : deviceName),
+                    Name = CleanName(deviceName),
                     TokenHash = HashToken(token),
                     PairedUtc = DateTime.UtcNow,
                     LastSeenUtc = DateTime.UtcNow,
@@ -165,11 +177,11 @@ namespace RomCon
             {
                 sb.Append(d.Id).Append('\t').Append(d.Name).Append('\t').Append(d.TokenHash).Append('\t')
                   .Append(d.PairedUtc.ToString("o", CultureInfo.InvariantCulture)).Append('\t')
-                  .Append(d.LastSeenUtc.ToString("o", CultureInfo.InvariantCulture)).Append("\r\n");
+                  .Append(d.LastSeenUtc.ToString("o", CultureInfo.InvariantCulture)).Append(Environment.NewLine);
             }
             try
             {
-                WriteAtomically(DevicesPath, sb.ToString());
+                Files.WriteAtomically(DevicesPath, sb.ToString());
             }
             catch (Exception ex)
             {
@@ -200,10 +212,21 @@ namespace RomCon
             return diff == 0;
         }
 
+        /// <summary>A phone's name as one short line of text, fit for the log and the window.</summary>
+        public static string CleanName(string name)
+        {
+            name = Clean(name);
+            return name.Length == 0 ? "Phone" : name;
+        }
+
         static string Clean(string s)
         {
-            s = (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
-            return s.Length > 64 ? s.Substring(0, 64) : s;
+            var sb = new StringBuilder(64);
+            // Control characters would start new lines in the log and in devices.tsv.
+            foreach (char c in s ?? "") sb.Append(char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c);
+            string clean = sb.ToString().Trim();
+            if (clean.Length <= 64) return clean;
+            return clean.Substring(0, char.IsHighSurrogate(clean[63]) ? 63 : 64);
         }
 
         static DateTime ParseDate(string s)
@@ -214,14 +237,6 @@ namespace RomCon
         static PairedDevice Clone(PairedDevice d)
         {
             return new PairedDevice { Id = d.Id, Name = d.Name, TokenHash = d.TokenHash, PairedUtc = d.PairedUtc, LastSeenUtc = d.LastSeenUtc };
-        }
-
-        static void WriteAtomically(string path, string content)
-        {
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, content, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
         }
     }
 }

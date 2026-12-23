@@ -234,49 +234,4 @@ namespace RomCon
             return input;
         }
     }
-
-    /// <summary>Per-connection view of the injector that remembers what is held down, so a dropped phone never leaves a key stuck.</summary>
-    sealed class InputState
-    {
-        readonly InputInjector injector;
-        readonly HashSet<int> buttons = new HashSet<int>();
-        readonly HashSet<ushort> keys = new HashSet<ushort>();
-        readonly object gate = new object();
-
-        public InputState(InputInjector injector)
-        {
-            this.injector = injector;
-        }
-
-        public InputInjector Injector => injector;
-
-        public void Button(int button, bool down)
-        {
-            lock (gate)
-            {
-                if (down) buttons.Add(button); else buttons.Remove(button);
-                injector.Button(button, down);
-            }
-        }
-
-        public void Key(ushort vk, bool down)
-        {
-            lock (gate)
-            {
-                if (down) keys.Add(vk); else keys.Remove(vk);
-                injector.Key(vk, down);
-            }
-        }
-
-        public void ReleaseAll()
-        {
-            lock (gate)
-            {
-                foreach (int b in buttons) injector.Button(b, false);
-                foreach (ushort k in keys) injector.Key(k, false);
-                buttons.Clear();
-                keys.Clear();
-            }
-        }
-    }
 }

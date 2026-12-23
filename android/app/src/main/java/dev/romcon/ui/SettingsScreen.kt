@@ -626,7 +626,7 @@ private fun ConnectionSettings(vm: AppViewModel, s: AppSettings) {
                 connected == null -> "Starts when you connect. If UDP can't get through, TCP is used."
                 connected.udp -> "Using UDP with ${connected.pc.name}."
                 else -> "Using TCP until ${connected.pc.name} answers over UDP. If it never does, update RomCon on the PC " +
-                    "or allow UDP port ${connected.pc.port} in Windows Firewall."
+                    "or allow UDP port ${connected.pc.port} in the PC's firewall."
             },
         )
     }

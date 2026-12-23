@@ -31,6 +31,27 @@ namespace RomCon
 
         public Keymap Keymap => keymap;
 
+        /// <summary>
+        /// On Wayland the X server only hears of Caps Lock while an X program has the keyboard, so there this goes by the light
+        /// on the keyboard. One without a light counts as off.
+        /// </summary>
+        public bool CapsLock => keymap != null && !Desktop.IsWayland ? keymap.CapsLock : CapsLockLight("/sys/class/leds");
+
+        internal static bool CapsLockLight(string leds)
+        {
+            try
+            {
+                foreach (string led in Directory.EnumerateFileSystemEntries(leds, "*::capslock"))
+                {
+                    if (File.ReadAllText(Path.Combine(led, "brightness")).Trim() != "0") return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+            }
+            return false;
+        }
+
         /// <summary>Whether this user may create uinput devices.</summary>
         public static bool Accessible
         {
@@ -122,7 +143,7 @@ namespace RomCon
             lock (gate) keyboard.Send(Ev.Key, code, down ? 1 : 0);
         }
 
-        public bool TypeUnmapped(int codepoint)
+        public bool TypeUnmapped(int codepoint, bool capsLock)
         {
             return false; // keys only; see InputInjector for what happens instead
         }

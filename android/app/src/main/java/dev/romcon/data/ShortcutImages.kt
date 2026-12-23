@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
+import androidx.core.graphics.createBitmap
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -35,7 +36,7 @@ object ShortcutImages {
     /** Copies the picture at [uri] in as an icon for the shortcut [id] and returns the new file's name. */
     fun import(context: Context, uri: Uri, id: String): String {
         val source = decode(context, uri) ?: throw IOException("Not a picture")
-        val icon = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val icon = createBitmap(SIZE, SIZE)
         // Fit the whole picture in the square: logos keep their edges, and the rest stays transparent.
         val scale = min(SIZE.toFloat() / source.width, SIZE.toFloat() / source.height)
         val w = source.width * scale
