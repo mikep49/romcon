@@ -19,8 +19,8 @@ fun isPrivateLanIp(host: String): Boolean {
 /** Finds RomCon PCs on the local network with a UDP broadcast. Tailscale doesn't carry broadcasts; add those PCs by address. */
 object Discovery {
 
-    /** Blocking; run off the main thread. */
-    fun scan(timeoutMs: Long = 1200): List<DiscoveredPc> {
+    /** Blocking; run off the main thread. Ends as soon as the PC with the fingerprint [until] answers, if one is given. */
+    fun scan(timeoutMs: Long = 1200, until: String? = null): List<DiscoveredPc> {
         val found = LinkedHashMap<String, DiscoveredPc>()
         val request = Proto.DISCOVERY_REQUEST.toByteArray(Charsets.UTF_8)
         DatagramSocket().use { socket ->
@@ -50,7 +50,9 @@ object Discovery {
                 } catch (_: SocketTimeoutException) {
                     continue
                 }
-                parse(String(packet.data, 0, packet.length, Charsets.UTF_8), packet.address)?.let { found[it.fingerprint] = it }
+                val pc = parse(String(packet.data, 0, packet.length, Charsets.UTF_8), packet.address) ?: continue
+                found[pc.fingerprint] = pc
+                if (pc.fingerprint == until) break
             }
         }
         return found.values.toList()
