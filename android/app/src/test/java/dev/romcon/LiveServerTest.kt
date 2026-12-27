@@ -86,6 +86,11 @@ class LiveServerTest {
         if (host == "127.0.0.1") {
             val found = Discovery.scan()
             assertTrue("discovery found the PC: $found", found.any { it.fingerprint == fingerprint && it.port == port })
+            // Reconnecting looks for one PC, and shouldn't wait for others once that one has answered.
+            val started = System.nanoTime()
+            val one = Discovery.scan(timeoutMs = 10_000, until = fingerprint)
+            assertTrue("discovery found the PC it was after: $one", one.any { it.fingerprint == fingerprint })
+            assertTrue("discovery ended once it had", System.nanoTime() - started < 5_000_000_000)
         }
 
         // An unknown token is refused.

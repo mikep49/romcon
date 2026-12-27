@@ -74,7 +74,7 @@ Everything the [README](../README.md) leaves out.
 
 - PCs on the same Wi-Fi show up automatically.
 - Over Tailscale (or any routed network), add the PC by its 100.x address or MagicDNS name.
-- If the phone is on the PC's Wi-Fi it uses the faster LAN path, and it follows the PC when the router gives it a new address.
+- If the phone is on the PC's Wi-Fi it uses the faster LAN path, also when it reconnects after a while in the background, and it follows the PC when the router gives it a new address.
 - Pointer movement and scrolling go over UDP, which keeps the pointer smooth on weak Wi-Fi. Clicks, keys and text always use TCP. If UDP can't get through, the app carries on with TCP. To send everything over TCP, choose TCP in Settings, Connection.
 - Reconnects automatically. When the app goes to the background it stops controlling the PC, and the PC releases any held keys or buttons. Only the connection for the lock screen media controls stays.
 - A *Lock PC* button, off by default (Settings, General). Windows only lets you unlock at the PC itself.

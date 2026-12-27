@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -261,6 +263,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return _found.value.firstOrNull { it.pc.fingerprint == pc.fingerprint && it.seenAt > fresh }?.pc?.let { it.host to it.port }
     }
 
+    /**
+     * Where to connect to [pc] on this network, or null to use its saved address. Only the home screen keeps looking for PCs,
+     * so after a while on the control screen or in the background nothing recent is known, and this looks again. Otherwise a
+     * PC saved by its Tailscale address would be reached that way even from the same Wi-Fi, which can be far slower.
+     */
+    private suspend fun findOnLan(pc: SavedPc, attempt: Int): Pair<String, Int>? {
+        lanAddressFor(pc)?.let { return it }
+        // A saved LAN address is already the fast way there. It's only worth looking further once it has failed.
+        if (attempt == 0 && isPrivateLanIp(pc.host)) return null
+        return withContext(Dispatchers.IO) {
+            if (!onLocalNetwork()) return@withContext null
+            runCatching { Discovery.scan(until = pc.fingerprint) }.getOrDefault(emptyList())
+                .firstOrNull { it.fingerprint == pc.fingerprint }
+                ?.let { it.host to it.port }
+        }
+    }
+
+    /** Whether the phone is on Wi-Fi or a cable, whatever VPN runs on top. On mobile data there's nobody to answer a broadcast. */
+    @Suppress("DEPRECATION") // the replacement is a callback, and this needs an answer now
+    private fun onLocalNetwork(): Boolean {
+        val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+        return manager.allNetworks.any { network ->
+            val c = manager.getNetworkCapabilities(network) ?: return@any false
+            c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }
+    }
+
     // ---------- Saved PCs ----------
 
     private fun upsert(pc: SavedPc) {
@@ -396,7 +425,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 _conn.value = ConnState.Connecting(pc, attempt, lastError)
                 val saved = pc.host to pc.port
-                val seen = lanAddressFor(pc) ?: saved
+                val seen = findOnLan(pc, attempt) ?: saved
                 try {
                     s = openInBackground { keep ->
                         var host = seen.first
